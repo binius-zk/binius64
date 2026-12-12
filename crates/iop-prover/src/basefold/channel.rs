@@ -1919,6 +1919,8 @@ mod tests {
 			)
 			.all(|(symbol, committed_symbol)| symbol == committed_symbol)
 		);
+		// Save the codeword before `finish` consumes it, solely to check the real sibling digest.
+		let committed_columns = committed.codeword.clone();
 
 		prover_channel.prove_oracle_relation(oracle, transparent.clone(), claim);
 		prover_channel.finish();
@@ -1958,12 +1960,30 @@ mod tests {
 			.expect("some query has an unopened neighbour");
 		let x = e ^ 1;
 
+		// Check that the proof really carries the sibling digest before testing a reconstruction.
+		let proof_contains_leaf = |column: [F; 2]| {
+			let digest =
+				hash_serialize::<F, <StdHashSuite as HashSuite>::LeafHash>(column).unwrap();
+			proof
+				.windows(digest.len())
+				.any(|window| window == digest.as_slice())
+		};
+		assert!(
+			proof_contains_leaf([
+				committed_columns.get(2 * x),
+				committed_columns.get(2 * x + 1)
+			]),
+			"the authentication path must contain the digest of unopened leaf {x}",
+		);
+
 		// A leaf of the input oracle is a column `(Enc(M_r)[x], Enc(ω_r)[x])`, and a leaf of the
 		// first FRI oracle is the coset of `B` around a query.
 		let opened_column = |k: usize| [input.values[2 * k], input.values[2 * k + 1]];
 		let folded = |position: usize| first_fold.values[query * coset_len + position % coset_len];
 		let [message_e, mask_e] = opened_column(query);
+		assert_ne!(mask_e, message_e, "the opened column must determine the blend challenge");
 		let gamma = (folded(e) - message_e) * (mask_e - message_e).invert_or_zero();
+		assert_ne!(gamma, F::ZERO, "the blend must determine the mask from the data");
 
 		// The round table with the witness in its block and the pad left zero, then each pad
 		// coordinate on its own.
@@ -2003,13 +2023,8 @@ mod tests {
 				.sum::<F>();
 		let mask_x = message_x + (folded(x) - message_x) * gamma.invert_or_zero();
 
-		let digest =
-			hash_serialize::<F, <StdHashSuite as HashSuite>::LeafHash>([message_x, mask_x])
-				.unwrap();
 		assert!(
-			!proof
-				.windows(digest.len())
-				.any(|window| window == digest.as_slice()),
+			!proof_contains_leaf([message_x, mask_x]),
 			"the witness and the proof determine unopened leaf {x}, whose digest is in the proof",
 		);
 	}

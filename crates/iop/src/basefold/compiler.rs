@@ -27,8 +27,9 @@ use crate::{
 /// and builds a single combined FRI over the round oracles. ZK round oracles configure FRI
 /// parameters for zero-knowledge mode (`log_msg_len + 1` as the message length and
 /// `log_batch_size = 1`); non-ZK ones take a flexible batch size with no mask. Each ZK round also
-/// reserves a ZK pad of one coordinate per test query, which hides the codeword symbols the query
-/// phase opens.
+/// reserves one pad coordinate per test query plus one more for unopened columns. With a nonzero
+/// blending challenge, any one unopened column retains randomness even given the opened columns
+/// and the blended word.
 ///
 /// # Invariant
 ///
