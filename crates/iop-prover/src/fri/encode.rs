@@ -72,7 +72,10 @@ where
 		"precondition: interleaved message length must match the oracle's spec"
 	);
 
+	let _scope = rs_encode_span::<F>(params, oracle_index).entered();
+
 	// Write the reversed message into a store with room for the codeword, then encode in place.
+	let permute_scope = tracing::debug_span!("Permute message").entered();
 	let log_output_len = oracle_log_dim + log_batch_size + params.rs_code().log_inv_rate();
 	let mut words = alloc.alloc::<P>(1 << log_output_len.saturating_sub(P::LOG_WIDTH));
 	let source = message.as_ref();
@@ -86,16 +89,30 @@ where
 		let n_words = source.len();
 		words.spare_capacity_mut()[..n_words]
 			.par_iter_mut()
+			.zip(source.par_iter().rev())
 			.with_min_task_bytes::<P>()
-			.enumerate()
-			.for_each(|(k, out)| {
-				out.write(reverse_lanes(source[n_words - 1 - k]));
+			.for_each(|(out, &word)| {
+				out.write(reverse_lanes(word));
 			});
 		// SAFETY: the loop wrote each of the `n_words` slots exactly once.
 		unsafe { words.set_len(n_words) };
 	}
 
+	drop(permute_scope);
+
 	encode_in_place(params, oracle_index, ntt, FieldBuffer::new(message.log_len(), words))
+}
+
+/// The "Reed–Solomon Encode" span shared by the public encode functions.
+fn rs_encode_span<F: BinaryField>(params: &FRIParams<F>, oracle_index: usize) -> tracing::Span {
+	let oracle_spec = &params.input_oracles()[oracle_index];
+	tracing::debug_span!(
+		"Reed–Solomon Encode",
+		log_batch_size = oracle_spec.log_batch_size(),
+		log_dim = params.rs_code().log_dim() - oracle_spec.log_lift,
+		log_inv_rate = params.rs_code().log_inv_rate(),
+		field_bits = F::N_BITS,
+	)
 }
 
 /// Reed-Solomon encodes the oracle's committed message, which `message` already holds.
@@ -127,14 +144,7 @@ where
 	// domain.
 	let rs_code = ReedSolomonCode::new(oracle_log_dim, params.rs_code().log_inv_rate());
 
-	let _scope = tracing::debug_span!(
-		"Reed–Solomon Encode",
-		log_batch_size,
-		log_dim = rs_code.log_dim(),
-		log_inv_rate = rs_code.log_inv_rate(),
-		field_bits = F::N_BITS,
-	)
-	.entered();
+	let _scope = tracing::debug_span!("NTT").entered();
 
 	rs_code.encode_batch_in_place(ntt, message, log_batch_size)
 }
@@ -204,11 +214,13 @@ where
 		"encode_masked requires the oracle's message dimension to match the message length"
 	);
 
+	let _scope = rs_encode_span::<F>(params, oracle_index).entered();
+
 	// Generate random mask of equal length to message.
 	let log_len = message.log_len();
 	let packed_len = 1usize << log_len.saturating_sub(P::LOG_WIDTH);
 
-	let gen_mask_scope = tracing::debug_span!("Generate random mask").entered();
+	let gen_mask_scope = tracing::debug_span!("Generate mask").entered();
 	let mask_values =
 		par_rand::<StdRng, _, _>(packed_len, &mut rng, P::random).collect_into_alloc_vec(alloc);
 	let mask = FieldBuffer::new(log_len, mask_values);
@@ -224,7 +236,7 @@ where
 			(0..len).flat_map(|i| [message.get(len - 1 - i), mask.get(len - 1 - i)]),
 		));
 	} else {
-		let _scope = tracing::debug_span!("Interleave message and mask").entered();
+		let _scope = tracing::debug_span!("Permute message").entered();
 		// Output words `2k` and `2k + 1` zip input words `n - 1 - k` of message and mask, each with
 		// its lanes reversed.
 		let message_words = message.as_ref();
@@ -234,13 +246,12 @@ where
 		// The allocator may hand back more capacity than requested, so bound the spare slice.
 		combined_values.spare_capacity_mut()[..len]
 			.par_chunks_exact_mut(2)
+			.zip(message_words.par_iter().rev())
+			.zip(mask_words.par_iter().rev())
 			.with_min_task_bytes::<[P; 2]>()
-			.enumerate()
-			.for_each(|(k, out)| {
-				let [even, odd] = zip_packed([
-					reverse_lanes(message_words[n_words - 1 - k]),
-					reverse_lanes(mask_words[n_words - 1 - k]),
-				]);
+			.for_each(|((out, &message_word), &mask_word)| {
+				let [even, odd] =
+					zip_packed([reverse_lanes(message_word), reverse_lanes(mask_word)]);
 				out[0].write(even);
 				out[1].write(odd);
 			});

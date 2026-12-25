@@ -2,6 +2,8 @@
 
 //! BaseFold ZK implementation of the IOP verifier channel.
 
+use std::iter;
+
 use binius_core::word::Word;
 use binius_field::{BinaryField, FieldOps, util::powers};
 use binius_ip::channel::{IPVerifierChannel, WordIPVerifierChannel};
@@ -269,13 +271,18 @@ where
 			}
 		}
 
+		// `prefix_products[k]` is `eq(1, ρ_{<k})`, the product of the first `k` challenges.
+		let prefix_products = iter::once(Channel::Elem::one())
+			.chain(rho.iter().scan(Channel::Elem::one(), |acc, r| {
+				*acc = acc.clone() * r.clone();
+				Some(acc.clone())
+			}))
+			.collect::<Vec<_>>();
+
 		let eq_tensor = eq_ind_partial_eval_scalars(zeta);
 		izip!(round_evals, layouts, eq_tensor)
 			.map(|(eval, layout, eq_r)| {
-				// `eq(1, ρ_{<n-ℓ_r})`, the product of the low challenges.
-				let lift = rho[..n_vars - layout.log_len]
-					.iter()
-					.product::<Channel::Elem>();
+				let lift = prefix_products[n_vars - layout.log_len].clone();
 				eq_r * eval * lift
 			})
 			.sum::<Channel::Elem>()
