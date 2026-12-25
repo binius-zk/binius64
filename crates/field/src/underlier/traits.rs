@@ -151,12 +151,7 @@ pub trait Underlier:
 	/// # Preconditions
 	///
 	/// * `log_block_len` must be at most `LOG_BITS`.
-	fn reverse_blocks(self, log_block_len: usize) -> Self {
-		(log_block_len..Self::LOG_BITS).fold(self, |x, i| {
-			let (even, odd) = x.interleave(x, i);
-			odd.interleave(even, i).0
-		})
-	}
+	fn reverse_blocks(self, log_block_len: usize) -> Self;
 
 	/// Builds a value by filling it with narrower ones, low slot first.
 	///
