@@ -2,7 +2,7 @@
 
 //! BaseFold ZK implementation of the IOP prover channel.
 
-use std::ops::Deref;
+use std::{iter, ops::Deref};
 
 use binius_alloc::Allocator;
 use binius_field::{BinaryField, PackedField, util::powers};
@@ -293,25 +293,31 @@ fn prove_batch_zk_basefold<A, F, P, NTT, Channel>(
 
 	let transparents = batch_relations(channel, layouts, relations, alloc);
 
-	// The claim `s = Σ_r <M_r, T_r>`, which the verifier holds as the batched claim.
-	let s = izip!(&committed_oracles, &transparents)
+	// The claims `s_r = <M_r, T_r>`, whose sum `s` the verifier holds as the batched claim.
+	let mut claims = izip!(&committed_oracles, &transparents)
 		.map(|(committed, transparent)| inner_product_par(&committed.message, transparent))
-		.sum::<F>();
+		.collect::<Vec<F>>();
 
 	// A masked opening sends the mask claim `s' = Σ_r <ω_r, T_r>`, then folds each masked message
-	// to `(1 - γ)·M_r + γ·ω_r`, the fold the FRI opens, and targets `lerp(γ, s, s')`. An unmasked
-	// round has `ω_r = M_r`, so its fold is a no-op and it contributes its own claim to `s'`.
-	let (target, gamma) = if layouts.iter().any(|layout| layout.is_zk) {
+	// to `(1 - γ)·M_r + γ·ω_r`, the fold the FRI opens, and each claim with it, so the sumcheck
+	// targets `lerp(γ, s, s')`. An unmasked round has `ω_r = M_r`, so its fold is a no-op and it
+	// contributes its own claim to `s'`.
+	let gamma = layouts.iter().any(|layout| layout.is_zk).then(|| {
 		let _scope = tracing::debug_span!("Mask fold").entered();
-		let s_prime = izip!(&committed_oracles, &transparents)
-			.map(|(committed, transparent)| {
-				let omega = committed.mask.as_ref().unwrap_or(&committed.message);
-				inner_product_par(omega, transparent)
+		let mask_claims = izip!(&committed_oracles, &transparents, &claims)
+			.map(|(committed, transparent, &claim)| {
+				committed
+					.mask
+					.as_ref()
+					.map_or(claim, |mask| inner_product_par(mask, transparent))
 			})
-			.sum::<F>();
-		channel.send_one(s_prime);
+			.collect::<Vec<F>>();
+		channel.send_one(mask_claims.iter().copied().sum());
 		let gamma = channel.sample();
 
+		for (claim, mask_claim) in iter::zip(&mut claims, mask_claims) {
+			*claim = extrapolate_line(*claim, mask_claim, gamma);
+		}
 		let gamma_broadcast = P::broadcast(gamma);
 		for committed in &mut committed_oracles {
 			let CommittedOracleData { message, mask, .. } = committed;
@@ -324,10 +330,8 @@ fn prove_batch_zk_basefold<A, F, P, NTT, Channel>(
 					});
 			}
 		}
-		(extrapolate_line(s, s_prime, gamma), Some(gamma))
-	} else {
-		(s, None)
-	};
+		gamma
+	});
 
 	// Codeword commitments in oracle-index order, matching `fri_params.input_oracles()`.
 	// The sumcheck binds the oracle-index variables `Z` first, and the FRI's outer tensor takes its
@@ -335,20 +339,21 @@ fn prove_batch_zk_basefold<A, F, P, NTT, Channel>(
 	// The oracle count is padded to a power of two with absent oracles.
 	let mut nodes = Vec::with_capacity(1 << log_n_oracles);
 	let mut committed_codewords = Vec::with_capacity(committed_oracles.len());
-	for (fri_oracle, committed, transparent) in
-		izip!(fri_params.input_oracles(), committed_oracles, transparents)
+	for (fri_oracle, committed, transparent, claim) in
+		izip!(fri_params.input_oracles(), committed_oracles, transparents, claims)
 	{
 		nodes.push(Some(IndexNode {
 			log_w: committed.message.log_len() + fri_oracle.log_lift,
 			message: committed.message,
 			transparent,
+			claim,
 		}));
 		committed_codewords.push((committed.codeword, committed.commitment));
 	}
 	nodes.resize_with(1 << log_n_oracles, || None);
 
 	let fri_folder = FRIFoldProver::new_batch(fri_params, ntt, committed_codewords);
-	prove_sumcheck_basefold(nodes, target, gamma, fri_folder, channel, alloc);
+	prove_sumcheck_basefold(nodes, gamma, fri_folder, channel, alloc);
 }
 
 /// Batches the queued relations into the single relation `Σ_i <π_i, T_i> = S`.

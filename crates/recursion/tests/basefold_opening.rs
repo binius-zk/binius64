@@ -240,10 +240,10 @@ fn prove(shape: &Shape, setup: &Setup, seed: u64) -> Opening {
 		message: witness_prime,
 		transparent: eq_ind_partial_eval::<P>(&eval_point),
 		log_w,
+		claim: eval_claim,
 	};
 	prove_sumcheck_basefold(
 		vec![Some(node)],
-		eval_claim,
 		Some(gamma),
 		fri_folder,
 		&mut channel,
