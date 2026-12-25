@@ -1,5 +1,6 @@
 /target
 .envrc
+.dotfiles
 # Library repos shouldn't track lockfiles
 Cargo.lock
 # Agent harness configs
