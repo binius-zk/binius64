@@ -230,13 +230,13 @@ where
 	// reversed mask, and the batch index is the low bit. The store has room for the codeword.
 	let log_output_len = log_len + 1 + params.rs_code().log_inv_rate();
 	let mut combined_values = alloc.alloc::<P>(1 << log_output_len.saturating_sub(P::LOG_WIDTH));
+	let permute_scope = tracing::debug_span!("Permute message").entered();
 	if log_len < P::LOG_WIDTH {
 		let len = message.len();
 		combined_values.push(P::from_scalars(
 			(0..len).flat_map(|i| [message.get(len - 1 - i), mask.get(len - 1 - i)]),
 		));
 	} else {
-		let _scope = tracing::debug_span!("Permute message").entered();
 		// Output words `2k` and `2k + 1` zip input words `n - 1 - k` of message and mask, each with
 		// its lanes reversed.
 		let message_words = message.as_ref();
@@ -258,6 +258,7 @@ where
 		// SAFETY: the chunks cover all `len` slots, and each was written exactly once.
 		unsafe { combined_values.set_len(len) };
 	}
+	drop(permute_scope);
 	let combined = FieldBuffer::new(log_len + 1, combined_values);
 
 	let codeword = encode_in_place(params, oracle_index, ntt, combined);
