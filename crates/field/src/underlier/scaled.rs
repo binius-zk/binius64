@@ -154,6 +154,14 @@ impl<U: Underlier + Pod, const N: usize> Underlier for ScaledUnderlier<U, N> {
 			(Self(a), Self(b))
 		}
 	}
+
+	#[inline]
+	fn reverse_blocks(self, log_block_len: usize) -> Self {
+		// Blocks of whole elements keep the elements of one block together.
+		let block_len = 1 << log_block_len.saturating_sub(U::LOG_BITS);
+		let log_sub_block_len = log_block_len.min(U::LOG_BITS);
+		Self(array::from_fn(|i| self.0[i ^ (N - block_len)].reverse_blocks(log_sub_block_len)))
+	}
 }
 
 impl<U, const N: usize> From<u8> for ScaledUnderlier<U, N>

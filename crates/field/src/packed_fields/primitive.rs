@@ -546,6 +546,12 @@ where
 	}
 
 	#[inline]
+	fn reverse(self) -> Self {
+		let log_bit_len = Self::Scalar::N_BITS.ilog2() as usize;
+		self.0.reverse_blocks(log_bit_len).into()
+	}
+
+	#[inline]
 	fn from_fn(mut f: impl FnMut(usize) -> Self::Scalar) -> Self {
 		U::from_fn(move |i| f(i).to_underlier()).into()
 	}

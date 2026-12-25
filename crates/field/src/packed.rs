@@ -134,14 +134,7 @@ pub trait PackedField:
 	fn unzip(self, other: Self, log_block_len: usize) -> (Self, Self);
 
 	/// Reverses the order of all [`Self::WIDTH`] scalars.
-	#[inline]
-	fn reverse(self) -> Self {
-		// Swapping adjacent blocks at every block size flips every bit of the scalar index.
-		(0..Self::LOG_WIDTH).fold(self, |x, log_block_len| {
-			let (even, odd) = x.interleave(x, log_block_len);
-			odd.interleave(even, log_block_len).0
-		})
-	}
+	fn reverse(self) -> Self;
 
 	/// Spread takes a block of elements within a packed field and repeats them to the full packing
 	/// width.

@@ -280,6 +280,11 @@ macro_rules! binary_field {
 			}
 
 			#[inline]
+			fn reverse(self) -> Self {
+				self
+			}
+
+			#[inline]
 			fn from_fn(mut f: impl FnMut(usize) -> Self::Scalar) -> Self {
 				f(0)
 			}
