@@ -360,6 +360,11 @@ impl Underlier for M256 {
 		(Self(a), Self(b))
 	}
 
+	#[inline]
+	fn reverse_blocks(self, log_block_len: usize) -> Self {
+		Self(unsafe { reverse_blocks(self.0, log_block_len) })
+	}
+
 	fn transpose(mut self, mut other: Self, log_block_len: usize) -> (Self, Self) {
 		let (a, b) = unsafe { transpose_bits(self.0, other.0, log_block_len) };
 		self.0 = a;
@@ -391,6 +396,47 @@ impl<Scalar: BinaryField> From<[u128; 2]> for PackedPrimitiveType<M256, Scalar> 
 impl<Scalar: BinaryField> From<PackedPrimitiveType<M256, Scalar>> for __m256i {
 	fn from(value: PackedPrimitiveType<M256, Scalar>) -> Self {
 		value.to_underlier().into()
+	}
+}
+
+#[inline]
+unsafe fn reverse_blocks(x: __m256i, log_block_len: usize) -> __m256i {
+	// Only a block as long as the whole register stays in place.
+	if log_block_len == 8 {
+		return x;
+	}
+	unsafe {
+		// Reverse the order of the blocks of at least a byte within each 128-bit lane.
+		// XOR-ing a byte index with `16 - block_bytes` reverses the block order.
+		let block_bytes = 1 << (log_block_len.clamp(3, 7) - 3);
+		let identity = _mm256_broadcastsi128_si256(_mm_set_epi8(
+			15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0,
+		));
+		let shuffle = _mm256_xor_si256(identity, _mm256_set1_epi8((16 - block_bytes) as i8));
+		let mut x = _mm256_shuffle_epi8(x, shuffle);
+
+		// Then reverse the blocks within each byte.
+		if log_block_len == 0 {
+			x = swap_adjacent_bits::<1>(x, _mm256_set1_epi8(0x55));
+		}
+		if log_block_len <= 1 {
+			x = swap_adjacent_bits::<2>(x, _mm256_set1_epi8(0x33));
+		}
+		if log_block_len <= 2 {
+			x = swap_adjacent_bits::<4>(x, _mm256_set1_epi8(0x0f));
+		}
+
+		// Finally swap the two 128-bit lanes.
+		_mm256_permute4x64_epi64::<0b01_00_11_10>(x)
+	}
+}
+
+#[inline]
+unsafe fn swap_adjacent_bits<const BLOCK_LEN: i32>(x: __m256i, mask: __m256i) -> __m256i {
+	unsafe {
+		let high = _mm256_and_si256(_mm256_srli_epi64::<BLOCK_LEN>(x), mask);
+		let low = _mm256_slli_epi64::<BLOCK_LEN>(_mm256_and_si256(x, mask));
+		_mm256_or_si256(high, low)
 	}
 }
 

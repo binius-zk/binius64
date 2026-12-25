@@ -337,6 +337,11 @@ impl Underlier for M128 {
 			(Self::from(c), Self::from(d))
 		}
 	}
+
+	#[inline(always)]
+	fn reverse_blocks(self, log_block_len: usize) -> Self {
+		Self(unsafe { reverse_blocks(self.0, log_block_len) })
+	}
 }
 
 unsafe impl Zeroable for M128 {}
@@ -362,6 +367,39 @@ impl<Scalar: BinaryField> From<u128> for PackedPrimitiveType<M128, Scalar> {
 impl<Scalar: BinaryField> From<PackedPrimitiveType<M128, Scalar>> for __m128i {
 	fn from(value: PackedPrimitiveType<M128, Scalar>) -> Self {
 		value.to_underlier().into()
+	}
+}
+
+#[inline]
+unsafe fn reverse_blocks(x: __m128i, log_block_len: usize) -> __m128i {
+	unsafe {
+		// Reverse the order of the blocks of at least a byte with a single shuffle.
+		// XOR-ing a byte index with `16 - block_bytes` reverses the block order.
+		let block_bytes = 1 << (log_block_len.max(3) - 3);
+		let identity = _mm_set_epi8(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+		let shuffle = _mm_xor_si128(identity, _mm_set1_epi8((16 - block_bytes) as i8));
+		let mut x = _mm_shuffle_epi8(x, shuffle);
+
+		// Then reverse the blocks within each byte.
+		if log_block_len == 0 {
+			x = swap_adjacent_bits::<1>(x, _mm_set1_epi8(0x55));
+		}
+		if log_block_len <= 1 {
+			x = swap_adjacent_bits::<2>(x, _mm_set1_epi8(0x33));
+		}
+		if log_block_len <= 2 {
+			x = swap_adjacent_bits::<4>(x, _mm_set1_epi8(0x0f));
+		}
+		x
+	}
+}
+
+#[inline]
+unsafe fn swap_adjacent_bits<const BLOCK_LEN: i32>(x: __m128i, mask: __m128i) -> __m128i {
+	unsafe {
+		let high = _mm_and_si128(_mm_srli_epi64::<BLOCK_LEN>(x), mask);
+		let low = _mm_slli_epi64::<BLOCK_LEN>(_mm_and_si128(x, mask));
+		_mm_or_si128(high, low)
 	}
 }
 

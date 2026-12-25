@@ -369,6 +369,11 @@ impl Underlier for M512 {
 	}
 
 	#[inline(always)]
+	fn reverse_blocks(self, log_block_len: usize) -> Self {
+		Self(unsafe { reverse_blocks(self.0, log_block_len) })
+	}
+
+	#[inline(always)]
 	fn transpose(self, other: Self, log_bit_len: usize) -> (Self, Self) {
 		let (a, b) = unsafe { transpose_bits(self.0, other.0, log_bit_len) };
 		(Self(a), Self(b))
@@ -398,6 +403,50 @@ impl<Scalar: BinaryField> From<[u128; 4]> for PackedPrimitiveType<M512, Scalar> 
 impl<Scalar: BinaryField> From<PackedPrimitiveType<M512, Scalar>> for __m512i {
 	fn from(value: PackedPrimitiveType<M512, Scalar>) -> Self {
 		value.to_underlier().into()
+	}
+}
+
+#[inline]
+unsafe fn reverse_blocks(x: __m512i, log_block_len: usize) -> __m512i {
+	unsafe {
+		match log_block_len {
+			// Swap the two 256-bit halves.
+			8 => return _mm512_shuffle_i64x2::<0b01_00_11_10>(x, x),
+			9 => return x,
+			_ => {}
+		}
+
+		// Reverse the order of the blocks of at least a byte within each 128-bit lane.
+		// XOR-ing a byte index with `16 - block_bytes` reverses the block order.
+		let block_bytes = 1 << (log_block_len.clamp(3, 7) - 3);
+		let identity = _mm512_broadcast_i32x4(_mm_set_epi8(
+			15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0,
+		));
+		let shuffle = _mm512_xor_si512(identity, _mm512_set1_epi8((16 - block_bytes) as i8));
+		let mut x = _mm512_shuffle_epi8(x, shuffle);
+
+		// Then reverse the blocks within each byte.
+		if log_block_len == 0 {
+			x = swap_adjacent_bits::<1>(x, _mm512_set1_epi8(0x55));
+		}
+		if log_block_len <= 1 {
+			x = swap_adjacent_bits::<2>(x, _mm512_set1_epi8(0x33));
+		}
+		if log_block_len <= 2 {
+			x = swap_adjacent_bits::<4>(x, _mm512_set1_epi8(0x0f));
+		}
+
+		// Finally reverse the four 128-bit lanes.
+		_mm512_shuffle_i64x2::<0b00_01_10_11>(x, x)
+	}
+}
+
+#[inline]
+unsafe fn swap_adjacent_bits<const BLOCK_LEN: u32>(x: __m512i, mask: __m512i) -> __m512i {
+	unsafe {
+		let high = _mm512_and_si512(_mm512_srli_epi64::<BLOCK_LEN>(x), mask);
+		let low = _mm512_slli_epi64::<BLOCK_LEN>(_mm512_and_si512(x, mask));
+		_mm512_or_si512(high, low)
 	}
 }
 
