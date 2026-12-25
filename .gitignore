@@ -1,11 +1,9 @@
 /target
 .envrc
-*.local.md
-.worktreeinclude
 # Library repos shouldn't track lockfiles
 Cargo.lock
 # Agent harness configs
-/.claude/
+.claude/settings.local.json
 # IDE configs
 /.idea/
 /.vscode/
