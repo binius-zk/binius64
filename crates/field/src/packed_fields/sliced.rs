@@ -534,6 +534,11 @@ where
 	}
 
 	#[inline]
+	fn reverse(self) -> Self {
+		Self::from_coords(self.0.map(PSub::reverse))
+	}
+
+	#[inline]
 	fn from_fn(mut f: impl FnMut(usize) -> Self::Scalar) -> Self {
 		let mut result = Self::default();
 		for i in 0..Self::WIDTH {

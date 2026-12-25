@@ -211,6 +211,11 @@ impl Underlier for M128 {
 		let (a, b) = self.0.interleave(other.0, log_block_len);
 		(Self(a), Self(b))
 	}
+
+	#[inline(always)]
+	fn reverse_blocks(self, log_block_len: usize) -> Self {
+		Self(self.0.reverse_blocks(log_block_len))
+	}
 }
 
 impl<Scalar: BinaryField> From<u128> for PackedPrimitiveType<M128, Scalar> {

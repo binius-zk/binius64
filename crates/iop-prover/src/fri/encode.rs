@@ -13,11 +13,6 @@ use binius_utils::{
 };
 use rand::{CryptoRng, rngs::StdRng};
 
-/// Reverses the order of the lanes of a packed element.
-fn reverse_lanes<P: PackedField>(word: P) -> P {
-	P::from_fn(|lane| word.get(P::WIDTH - 1 - lane))
-}
-
 /// Reed-Solomon encodes one input oracle's interleaved message, in reversed order.
 ///
 /// The committed message is `rev(message)` over all `message.log_len()` bits, `rev(m)[i] =
@@ -92,7 +87,7 @@ where
 			.zip(source.par_iter().rev())
 			.with_min_task_bytes::<P>()
 			.for_each(|(out, &word)| {
-				out.write(reverse_lanes(word));
+				out.write(word.reverse());
 			});
 		// SAFETY: the loop wrote each of the `n_words` slots exactly once.
 		unsafe { words.set_len(n_words) };
@@ -250,8 +245,7 @@ where
 			.zip(mask_words.par_iter().rev())
 			.with_min_task_bytes::<[P; 2]>()
 			.for_each(|((out, &message_word), &mask_word)| {
-				let [even, odd] =
-					zip_packed([reverse_lanes(message_word), reverse_lanes(mask_word)]);
+				let [even, odd] = zip_packed([message_word.reverse(), mask_word.reverse()]);
 				out[0].write(even);
 				out[1].write(odd);
 			});

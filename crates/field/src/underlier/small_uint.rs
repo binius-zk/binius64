@@ -139,6 +139,12 @@ impl Underlier for U1 {
 	fn interleave(self, _other: Self, _log_block_len: usize) -> (Self, Self) {
 		panic!("interleave not supported for U1")
 	}
+
+	#[inline]
+	fn reverse_blocks(self, log_block_len: usize) -> Self {
+		// Reversing the whole byte leaves the value in its high bits.
+		Self::new(self.val().reverse_blocks(log_block_len) >> (8 - Self::BITS))
+	}
 }
 
 impl Underlier for U2 {
@@ -151,6 +157,12 @@ impl Underlier for U2 {
 	fn interleave(self, other: Self, log_block_len: usize) -> (Self, Self) {
 		const MASKS: &[U2] = &[U2::new(interleave_mask_even!(u8, 0))];
 		interleave_with_mask(self, other, log_block_len, MASKS)
+	}
+
+	#[inline]
+	fn reverse_blocks(self, log_block_len: usize) -> Self {
+		// Reversing the whole byte leaves the value in its high bits.
+		Self::new(self.val().reverse_blocks(log_block_len) >> (8 - Self::BITS))
 	}
 }
 
@@ -167,6 +179,12 @@ impl Underlier for U4 {
 			U4::new(interleave_mask_even!(u8, 1)),
 		];
 		interleave_with_mask(self, other, log_block_len, MASKS)
+	}
+
+	#[inline]
+	fn reverse_blocks(self, log_block_len: usize) -> Self {
+		// Reversing the whole byte leaves the value in its high bits.
+		Self::new(self.val().reverse_blocks(log_block_len) >> (8 - Self::BITS))
 	}
 }
 

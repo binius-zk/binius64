@@ -410,6 +410,35 @@ impl Underlier for M128 {
 			}
 		}
 	}
+
+	#[inline]
+	fn reverse_blocks(self, log_block_len: usize) -> Self {
+		unsafe {
+			// Reverse the order of the blocks of at least a byte with a single table lookup.
+			// XOR-ing a byte index with `16 - block_bytes` reverses the block order.
+			let block_bytes = 1 << (log_block_len.max(3) - 3);
+			let identity = Self::from_u128(0x0f0e0d0c_0b0a0908_07060504_03020100);
+			let indices = veorq_u8(identity.into(), vdupq_n_u8(16 - block_bytes));
+			let mut x = vqtbl1q_u8(self.into(), indices);
+
+			// Then reverse the blocks within each byte.
+			if log_block_len == 0 {
+				x = vrbitq_u8(x);
+			} else {
+				if log_block_len <= 1 {
+					let mask = vdupq_n_u8(0x33);
+					x = vorrq_u8(
+						vandq_u8(vshrq_n_u8(x, 2), mask),
+						vshlq_n_u8(vandq_u8(x, mask), 2),
+					);
+				}
+				if log_block_len <= 2 {
+					x = vorrq_u8(vshrq_n_u8(x, 4), vshlq_n_u8(x, 4));
+				}
+			}
+			x.into()
+		}
+	}
 }
 
 impl<Scalar: BinaryField> From<u128> for PackedPrimitiveType<M128, Scalar> {

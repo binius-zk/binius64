@@ -133,6 +133,9 @@ pub trait PackedField:
 	/// * `log_block_len` must be strictly less than `LOG_WIDTH`.
 	fn unzip(self, other: Self, log_block_len: usize) -> (Self, Self);
 
+	/// Reverses the order of all [`Self::WIDTH`] scalars.
+	fn reverse(self) -> Self;
+
 	/// Spread takes a block of elements within a packed field and repeats them to the full packing
 	/// width.
 	///
@@ -385,6 +388,23 @@ mod tests {
 			check_iter_slice_matches_flat_map::<P>(&mut rng);
 			check_skipping::<P>(&mut rng);
 		}
+	}
+
+	struct PackedFieldReverseTest;
+
+	impl PackedFieldTest for PackedFieldReverseTest {
+		fn run<P: PackedField>(&self) {
+			let packed = P::random(StdRng::seed_from_u64(0));
+			let expected = P::from_fn(|i| packed.get(P::WIDTH - 1 - i));
+
+			assert_eq!(packed.reverse(), expected);
+			assert_eq!(packed.reverse().reverse(), packed);
+		}
+	}
+
+	#[test]
+	fn test_reverse() {
+		run_for_all_packed_fields(&PackedFieldReverseTest);
 	}
 
 	#[test]

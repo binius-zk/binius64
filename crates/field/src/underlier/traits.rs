@@ -137,6 +137,22 @@ pub trait Underlier:
 		(self, other)
 	}
 
+	/// Reverses the order of the blocks of `2^log_block_len` bits, keeping the bits within a block.
+	///
+	/// ```text
+	/// BITS = 8, log_block_len = 1, so four blocks of two bits, low block first
+	///
+	///     self    [ a0 | a1 | a2 | a3 ]
+	///     result  [ a3 | a2 | a1 | a0 ]
+	/// ```
+	///
+	/// A block as long as the whole value leaves it unchanged.
+	///
+	/// # Preconditions
+	///
+	/// * `log_block_len` must be at most `LOG_BITS`.
+	fn reverse_blocks(self, log_block_len: usize) -> Self;
+
 	/// Builds a value by filling it with narrower ones, low slot first.
 	///
 	/// The two widths fix how many slots there are.
@@ -250,8 +266,42 @@ pub unsafe trait UnderlierView:
 
 #[cfg(test)]
 mod tests {
+	use rand::{SeedableRng, rngs::StdRng};
+
 	use super::*;
-	use crate::underlier::{U2, U4};
+	use crate::{
+		arch::{M128, M256, M512},
+		underlier::{ScaledUnderlier, U2, U4},
+	};
+
+	#[test]
+	fn reverse_blocks_reverses_block_order() {
+		fn check<U: Underlier>() {
+			let value = U::random(StdRng::seed_from_u64(0));
+			let bit = |x: U, i: usize| Divisible::<U1>::get(&x, i);
+			for log_block_len in 0..=U::LOG_BITS {
+				let reversed = value.reverse_blocks(log_block_len);
+				// Reversing the blocks flips every index bit above the block offset.
+				let flip = U::BITS - (1 << log_block_len);
+				for i in 0..U::BITS {
+					assert_eq!(bit(reversed, i), bit(value, i ^ flip), "{log_block_len}, {i}");
+				}
+			}
+		}
+
+		check::<U1>();
+		check::<U2>();
+		check::<U4>();
+		check::<u8>();
+		check::<u16>();
+		check::<u32>();
+		check::<u64>();
+		check::<u128>();
+		check::<M128>();
+		check::<M256>();
+		check::<M512>();
+		check::<ScaledUnderlier<u8, 4>>();
+	}
 
 	#[test]
 	fn test_from_fn() {

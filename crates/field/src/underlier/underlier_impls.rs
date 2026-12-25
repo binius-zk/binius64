@@ -20,6 +20,21 @@ macro_rules! impl_underlier {
 				];
 				interleave_with_mask(self, other, log_block_len, MASKS)
 			}
+
+			#[inline]
+			fn reverse_blocks(self, log_block_len: usize) -> Self {
+				// A byte swap reverses the 8-bit blocks.
+				// Shorter blocks then still need their order within each byte reversed.
+				// Longer blocks need their bytes put back in order.
+				// Both are swaps of adjacent sub-blocks, at the sizes between 8 bits and the block.
+				let mut x = self.swap_bytes();
+				for i in log_block_len.min(3)..log_block_len.max(3) {
+					let shift = 1 << i;
+					let mask = Self::MAX / ((1 << shift) + 1);
+					x = ((x >> shift) & mask) | ((x & mask) << shift);
+				}
+				x
+			}
 		}
 	};
 }

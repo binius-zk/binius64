@@ -344,6 +344,28 @@ impl Underlier for M128 {
 			_ => panic!("Unsupported block length"),
 		}
 	}
+
+	#[inline]
+	fn reverse_blocks(self, log_block_len: usize) -> Self {
+		// Reverse the order of the blocks of at least a byte with a single swizzle.
+		// XOR-ing a byte index with `16 - block_bytes` reverses the block order.
+		let block_bytes = 1 << (log_block_len.max(3) - 3);
+		let identity = i8x16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+		let indices = v128_xor(identity, u8x16_splat(16 - block_bytes));
+		let mut x = i8x16_swizzle(self.0, indices);
+
+		// Then reverse the blocks within each byte.
+		for (i, mask) in [0x55, 0x33, 0x0f]
+			.into_iter()
+			.enumerate()
+			.skip(log_block_len)
+		{
+			let shift = 1 << i;
+			let mask = u8x16_splat(mask);
+			x = v128_or(v128_and(u64x2_shr(x, shift), mask), u64x2_shl(v128_and(x, mask), shift));
+		}
+		Self(x)
+	}
 }
 
 impl<Scalar: BinaryField> From<u128> for PackedPrimitiveType<M128, Scalar> {
