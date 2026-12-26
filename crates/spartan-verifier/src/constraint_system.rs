@@ -3,9 +3,9 @@
 
 use binius_field::Field;
 use binius_ip::libra::mask_buffer_dimensions;
-pub use binius_spartan_frontend::constraint_system::BlindingInfo;
 use binius_spartan_frontend::constraint_system::{
-	ConstraintSystem, MulConstraint, Operand, Witness, WitnessIndex,
+	BLINDING_SIZE, ConstraintSystem, MulConstraint, N_DUMMY_CONSTRAINTS, Operand, Witness,
+	WitnessIndex,
 };
 use binius_utils::checked_arithmetics::{checked_log_2, log2_ceil_usize};
 
@@ -19,7 +19,6 @@ pub struct ConstraintSystemPadded<F: Field> {
 	inner: ConstraintSystem<F>,
 	precommit_len: usize,
 	private_len: usize,
-	blinding_info: BlindingInfo,
 	mul_constraints: Vec<MulConstraint<WitnessIndex>>,
 	/// Mask buffer dimensions (m_n, m_d) for the ZK mulcheck mask polynomial.
 	mask_dims: (usize, usize),
@@ -33,7 +32,7 @@ impl<F: Field> ConstraintSystemPadded<F> {
 	/// 2. Pads the total constraint count to a power of two with `one * one = one` constraints
 	/// 3. Calculates the log_size based on witness requirements
 	/// 4. Computes mask buffer dimensions for the ZK mulcheck mask polynomial
-	pub fn new(cs: ConstraintSystem<F>, blinding_info: BlindingInfo) -> Self {
+	pub fn new(cs: ConstraintSystem<F>) -> Self {
 		let mut mul_constraints = cs.mul_constraints().to_vec();
 
 		/// Adds dummy blinding constraints for a segment and returns its length with blinding.
@@ -41,10 +40,9 @@ impl<F: Field> ConstraintSystemPadded<F> {
 			mul_constraints: &mut Vec<MulConstraint<WitnessIndex>>,
 			make_index: fn(u32) -> WitnessIndex,
 			n_circuit_wires: usize,
-			n_dummy_constraints: usize,
 		) -> usize {
 			let dummy_base = n_circuit_wires;
-			for i in 0..n_dummy_constraints {
+			for i in 0..N_DUMMY_CONSTRAINTS {
 				let a = make_index((dummy_base + 3 * i) as u32);
 				let b = make_index((dummy_base + 3 * i + 1) as u32);
 				let c = make_index((dummy_base + 3 * i + 2) as u32);
@@ -55,7 +53,7 @@ impl<F: Field> ConstraintSystemPadded<F> {
 				});
 			}
 
-			n_circuit_wires + 3 * n_dummy_constraints
+			n_circuit_wires + BLINDING_SIZE
 		}
 
 		// Both committed segments have evaluations revealed in the clear, so both need dummy
@@ -64,13 +62,11 @@ impl<F: Field> ConstraintSystemPadded<F> {
 			&mut mul_constraints,
 			WitnessIndex::precommit,
 			cs.n_precommit() as usize,
-			blinding_info.n_dummy_constraints,
 		);
 		let private_len = add_blinding_constraints(
 			&mut mul_constraints,
 			WitnessIndex::private,
 			cs.n_private() as usize,
-			blinding_info.n_dummy_constraints,
 		);
 
 		// Pad to next power of two with `one * one = one` constraints
@@ -94,7 +90,6 @@ impl<F: Field> ConstraintSystemPadded<F> {
 			inner: cs,
 			precommit_len,
 			private_len,
-			blinding_info,
 			mul_constraints,
 			mask_dims,
 		}
@@ -154,10 +149,6 @@ impl<F: Field> ConstraintSystemPadded<F> {
 		1 << self.log_private() as usize
 	}
 
-	pub const fn blinding_info(&self) -> &BlindingInfo {
-		&self.blinding_info
-	}
-
 	pub fn mul_constraints(&self) -> &[MulConstraint<WitnessIndex>] {
 		&self.mul_constraints
 	}
@@ -206,14 +197,12 @@ mod tests {
 		let n_precommit = cs.n_precommit() as usize;
 		let n_private = cs.n_private() as usize;
 
-		let info = BlindingInfo::default();
-		let padded = ConstraintSystemPadded::new(cs, info);
+		let padded = ConstraintSystemPadded::new(cs);
 
 		// Each segment is rounded up to a power of two, so its reserved size must still cover
 		// every real wire plus the 3 wires of each dummy constraint.
-		let blinding = 3 * info.n_dummy_constraints;
-		assert!(padded.precommit_size() >= n_precommit + blinding);
-		assert!(padded.private_size() >= n_private + blinding);
+		assert!(padded.precommit_size() >= n_precommit + BLINDING_SIZE);
+		assert!(padded.private_size() >= n_private + BLINDING_SIZE);
 	}
 
 	#[test]
@@ -232,8 +221,7 @@ mod tests {
 		let (cs, _layout) = compile(builder);
 
 		let n_circuit = [cs.n_precommit() as usize, cs.n_private() as usize];
-		let info = BlindingInfo::default();
-		let padded = ConstraintSystemPadded::new(cs, info);
+		let padded = ConstraintSystemPadded::new(cs);
 
 		// Collect, per segment, the wire indices the constraints actually touch.
 		let mut in_support = [BTreeSet::new(), BTreeSet::new()];
@@ -254,7 +242,7 @@ mod tests {
 			// The dummy constraints follow, and all three of their wires must appear, or the
 			// evaluations revealed for this segment have nothing masking them.
 			let dummy_constraint_base = n_circuit;
-			for offset in 0..3 * info.n_dummy_constraints {
+			for offset in 0..BLINDING_SIZE {
 				assert!(
 					segment.contains(&(dummy_constraint_base + offset)),
 					"a dummy constraint wire never reached the wiring relation"

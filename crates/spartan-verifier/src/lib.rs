@@ -57,7 +57,7 @@ use binius_transcript::{VerifierTranscript, fiat_shamir::Challenger};
 use binius_utils::{DeserializeBytes, checked_arithmetics::checked_log_2};
 use digest::Output;
 
-use crate::constraint_system::{BlindingInfo, ConstraintSystemPadded};
+use crate::constraint_system::ConstraintSystemPadded;
 
 pub const SECURITY_BITS: usize = 96;
 
@@ -256,8 +256,7 @@ where
 	) -> Result<Self, Error> {
 		// Modify the constraint system for zero-knowledge.
 		let n_test_queries = fri::calculate_n_test_queries(SECURITY_BITS, log_inv_rate);
-		let blinding_info = BlindingInfo::default();
-		let constraint_system = ConstraintSystemPadded::new(constraint_system, blinding_info);
+		let constraint_system = ConstraintSystemPadded::new(constraint_system);
 
 		let iop_verifier = IOPVerifier::new(constraint_system);
 		let merkle_scheme = BinaryMerkleTreeScheme::<F, H>::new();

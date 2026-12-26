@@ -165,13 +165,11 @@ where
 		let keys = repeat_with(|| F::random(&mut rng))
 			.take(cs.n_precommit() as usize)
 			.collect::<Vec<F>>();
-		let precommit_blinding = *cs.blinding_info();
 		let precommit_packed = pack_and_blind_witness::<_, _, P>(
 			alloc,
 			cs.log_precommit() as usize,
 			&keys,
 			cs.n_precommit() as usize,
-			&precommit_blinding,
 			&mut rng,
 		);
 		let precommit_oracle = inner_channel.send_oracle(precommit_packed.as_view());

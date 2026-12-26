@@ -50,7 +50,7 @@ fn size_tracking_matches_real_proof_bytes() {
 			.expect("prover setup failed");
 
 		let cs = verifier.constraint_system();
-		let layout = layout.with_blinding(*cs.blinding_info());
+		let layout = layout.with_blinding();
 
 		let mut rng = StdRng::seed_from_u64(0);
 		let x_val = B128::random(&mut rng);
