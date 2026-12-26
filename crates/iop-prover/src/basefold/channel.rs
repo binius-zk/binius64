@@ -302,7 +302,7 @@ fn prove_batch_zk_basefold<A, F, P, NTT, Channel>(
 	// to `(1 - γ)·M_r + γ·ω_r`, the fold the FRI opens, and each claim with it, so the sumcheck
 	// targets `lerp(γ, s, s')`. An unmasked round has `ω_r = M_r`, so its fold is a no-op and it
 	// contributes its own claim to `s'`.
-	let gamma = if layouts.iter().any(|layout| layout.is_zk) {
+	let gamma = layouts.iter().any(|layout| layout.is_zk).then(|| {
 		let _scope = tracing::debug_span!("Mask fold").entered();
 		let mask_claims = izip!(&committed_oracles, &transparents, &claims)
 			.map(|(committed, transparent, &claim)| {
@@ -330,10 +330,8 @@ fn prove_batch_zk_basefold<A, F, P, NTT, Channel>(
 					});
 			}
 		}
-		Some(gamma)
-	} else {
-		None
-	};
+		gamma
+	});
 
 	// Codeword commitments in oracle-index order, matching `fri_params.input_oracles()`.
 	// The sumcheck binds the oracle-index variables `Z` first, and the FRI's outer tensor takes its
