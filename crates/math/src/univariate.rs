@@ -334,7 +334,7 @@ mod tests {
 			for (j, &d_j) in domain.iter().enumerate() {
 				let at_domain = subspace.lagrange_evals(&d_j);
 				for (i, &value) in at_domain.iter().enumerate() {
-					let expected = if i == j { F::ONE } else { F::ZERO };
+					let expected = F::from_bool(i == j);
 					assert_eq!(value, expected, "L_{i}({j}) at dim={dim}");
 				}
 			}

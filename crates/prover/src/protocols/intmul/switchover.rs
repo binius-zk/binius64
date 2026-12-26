@@ -88,11 +88,7 @@ where
 		let state = if n_vars == 0 {
 			// No variable to bind, so the selectors are the bits of the one word.
 			let bits = array::from_fn::<_, { Word::BITS }, _>(|b| {
-				if words.first().is_some_and(|word| word.extract_bit(b)) {
-					F::ONE
-				} else {
-					F::ZERO
-				}
+				F::from_bool(words.first().is_some_and(|word| word.extract_bit(b)))
 			});
 			SwitchoverState::Post(FieldBuffer::from_values_in(alloc, &bits))
 		} else {
@@ -124,7 +120,7 @@ where
 		let n_cols = 1 << (n_vars - h);
 		let column_bit = |i: usize| words.get(i).is_some_and(|word| word.extract_bit(bit));
 		let state = if n_vars == 0 {
-			let value = if column_bit(0) { F::ONE } else { F::ZERO };
+			let value = F::from_bool(column_bit(0));
 			SwitchoverState::Post(FieldBuffer::from_values_in(alloc, &[value]))
 		} else {
 			// The column's one word per block, laid out as `transpose_bits` lays out word `bit`.
@@ -386,7 +382,7 @@ fn padded_tensor<F: BinaryField>(challenges: &[F]) -> Vec<F> {
 #[cfg(test)]
 mod tests {
 	use binius_alloc::GlobalAllocator;
-	use binius_field::{Field, Maskable};
+	use binius_field::{Field, FieldOps, Maskable};
 	use binius_math::{
 		multilinear::evaluate::evaluate,
 		test_utils::{B128, Packed128b, random_scalars},
@@ -414,7 +410,7 @@ mod tests {
 					(0..1 << n_vars)
 						.map(|i| {
 							let bit = words.get(i).is_some_and(|word| word.extract_bit(b));
-							if bit { B128::ONE } else { B128::ZERO }
+							B128::from_bool(bit)
 						})
 						.collect::<FieldBuffer<P>>()
 				})

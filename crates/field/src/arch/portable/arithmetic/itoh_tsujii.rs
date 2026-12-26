@@ -165,7 +165,7 @@ mod tests {
 	use proptest::prelude::*;
 
 	use super::*;
-	use crate::{Field, PackedField, PackedGhash1x128b, PackedGhash2x128b};
+	use crate::{Field, FieldOps, PackedField, PackedGhash1x128b, PackedGhash2x128b};
 
 	#[test]
 	fn test_compute_power_map_matrix_is_squaring() {
@@ -232,11 +232,7 @@ mod tests {
 			let inv = invert_b128(x);
 			let ones = PackedGhash2x128b::from_scalars(
 				[a, b].map(|raw| {
-					if Ghash128b::from(raw) == Ghash128b::ZERO {
-						Ghash128b::ZERO
-					} else {
-						Ghash128b::ONE
-					}
+					Ghash128b::from_bool(Ghash128b::from(raw) != Ghash128b::ZERO)
 				}),
 			);
 			prop_assert_eq!(x * inv, ones);

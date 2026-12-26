@@ -76,13 +76,7 @@ pub fn index_to_hypercube_point<F: Field>(n_vars: usize, index: usize) -> Vec<F>
 		"Index {index} out of bounds for {n_vars}-variable hypercube"
 	);
 	(0..n_vars)
-		.map(|i| {
-			if (index >> i) & 1 == 1 {
-				F::ONE
-			} else {
-				F::ZERO
-			}
-		})
+		.map(|i| F::from_bool((index >> i) & 1 == 1))
 		.collect()
 }
 

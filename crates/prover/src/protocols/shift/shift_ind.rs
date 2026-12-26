@@ -456,13 +456,8 @@ mod tests {
 
 		for (index, &value) in shift_ind.iter().enumerate() {
 			// The bit-index hypercube vertex at `index`.
-			let r_i: [B128; Word::LOG_BITS] = array::from_fn(|bit_index| {
-				if (index >> bit_index) & 1 == 1 {
-					B128::ONE
-				} else {
-					B128::ZERO
-				}
-			});
+			let r_i: [B128; Word::LOG_BITS] =
+				array::from_fn(|bit_index| B128::from_bool((index >> bit_index) & 1 == 1));
 			let expected = inner_product(
 				evaluate_shift_inds(&r_i, &bit, &amount),
 				variant_tensor.iter().copied(),

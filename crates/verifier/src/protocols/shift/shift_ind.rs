@@ -150,13 +150,7 @@ mod tests {
 
 	/// The bit-index hypercube vertex at `index`.
 	fn bit_index_vertex(index: usize) -> [B128; Word::LOG_BITS] {
-		array::from_fn(|bit| {
-			if (index >> bit) & 1 == 1 {
-				B128::ONE
-			} else {
-				B128::ZERO
-			}
-		})
+		array::from_fn(|bit| B128::from_bool((index >> bit) & 1 == 1))
 	}
 
 	/// Over the hypercube the eight evaluations must be the indicators of the integer relations
@@ -190,7 +184,7 @@ mod tests {
 			];
 
 			for (variant, (eval, expected)) in iter::zip(evals, expected).enumerate() {
-				let expected = if expected { B128::ONE } else { B128::ZERO };
+				let expected = B128::from_bool(expected);
 				assert_eq!(eval, expected, "variant {variant} at i={i}, j={j}, s={s}");
 			}
 		}
