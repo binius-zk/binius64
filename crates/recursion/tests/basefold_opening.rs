@@ -242,13 +242,7 @@ fn prove(shape: &Shape, setup: &Setup, seed: u64) -> Opening {
 		log_w,
 		claim: eval_claim,
 	};
-	prove_sumcheck_basefold(
-		vec![Some(node)],
-		Some(gamma),
-		fri_folder,
-		&mut channel,
-		&GlobalAllocator,
-	);
+	prove_sumcheck_basefold(vec![node], Some(gamma), fri_folder, &mut channel, &GlobalAllocator);
 	// Hand the transcript back, releasing the channel's borrow of it.
 	channel.into_transcript();
 
