@@ -16,12 +16,9 @@ use binius_math::{
 	FieldBuffer, FieldSlice, FieldSliceMut, inner_product::inner_product_par,
 	line::extrapolate_line, ntt::AdditiveNTT,
 };
-use binius_utils::{
-	checked_arithmetics::log2_ceil_usize,
-	rayon::{
-		prelude::*,
-		task_size::{IndexedParallelIteratorExt, WorkPerItem},
-	},
+use binius_utils::rayon::{
+	prelude::*,
+	task_size::{IndexedParallelIteratorExt, WorkPerItem},
 };
 use itertools::izip;
 use rand::{CryptoRng, SeedableRng, rngs::StdRng};
@@ -289,8 +286,6 @@ fn prove_batch_zk_basefold<A, F, P, NTT, Channel>(
 {
 	assert_eq!(layouts.len(), committed_oracles.len());
 
-	let log_n_oracles = log2_ceil_usize(layouts.len());
-
 	let transparents = batch_relations(channel, layouts, relations, alloc);
 
 	// The claims `s_r = <M_r, T_r>`, whose sum `s` the verifier holds as the batched claim.
@@ -336,21 +331,19 @@ fn prove_batch_zk_basefold<A, F, P, NTT, Channel>(
 	// Codeword commitments in oracle-index order, matching `fri_params.input_oracles()`.
 	// The sumcheck binds the oracle-index variables `Z` first, and the FRI's outer tensor takes its
 	// first challenge as the low bit of the oracle index, so it pairs oracle `2k` with `2k + 1`.
-	// The oracle count is padded to a power of two with absent oracles.
-	let mut nodes = Vec::with_capacity(1 << log_n_oracles);
+	let mut nodes = Vec::with_capacity(committed_oracles.len());
 	let mut committed_codewords = Vec::with_capacity(committed_oracles.len());
 	for (fri_oracle, committed, transparent, claim) in
 		izip!(fri_params.input_oracles(), committed_oracles, transparents, claims)
 	{
-		nodes.push(Some(IndexNode {
+		nodes.push(IndexNode {
 			log_w: committed.message.log_len() + fri_oracle.log_lift,
 			message: committed.message,
 			transparent,
 			claim,
-		}));
+		});
 		committed_codewords.push((committed.codeword, committed.commitment));
 	}
-	nodes.resize_with(1 << log_n_oracles, || None);
 
 	let fri_folder = FRIFoldProver::new_batch(fri_params, ntt, committed_codewords);
 	prove_sumcheck_basefold(nodes, gamma, fri_folder, channel, alloc);

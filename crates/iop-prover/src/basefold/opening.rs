@@ -9,6 +9,7 @@ use binius_alloc::Allocator;
 use binius_field::{BinaryField, PackedField};
 use binius_ip_prover::sumcheck::{bivariate_product_prover, common::SumcheckProver};
 use binius_math::{bit_reverse::bit_reverse_packed, ntt::AdditiveNTT};
+use binius_utils::checked_arithmetics::log2_ceil_usize;
 
 use crate::{
 	basefold::index_rounds::{IndexNode, bind_oracle_index_variables},
@@ -44,8 +45,7 @@ use crate::{
 ///
 /// * `nodes` - per round oracle, in oracle-index order, its γ-folded message `M^γ_r`, transparent
 ///   `T_r`, both in natural order, the log of the message's repeat period, and the claim `<M^γ_r,
-///   T_r>`; padded with `None` to a power of two. The target `Σ_{X,Z} G · T` is the sum of the
-///   claims
+///   T_r>`. The target `Σ_{X,Z} G · T` is the sum of the claims
 /// * `batch_challenge` - the masking challenge `γ`; folds each interleaved `[M_r ‖ ω_r]` codeword
 ///   in the FRI inner (unbatch) round, which carries no round polynomial
 /// * `fri_folder` - the combined FRI fold prover, with `n_rounds == n_inner + log_n_oracles +
@@ -56,7 +56,7 @@ use crate::{
 /// The final FRI value equals `G` at the final point.
 /// The verifier asserts that it matches the final sumcheck value when it runs the matching opening.
 pub fn prove_sumcheck_basefold<A, F, P, NTT, Channel, Data>(
-	mut nodes: Vec<Option<IndexNode<P, A>>>,
+	mut nodes: Vec<IndexNode<P, A>>,
 	batch_challenge: Option<F>,
 	mut fri_folder: FRIFoldProver<'_, F, P, NTT, Channel::Commitment, Data>,
 	channel: &mut Channel,
@@ -73,16 +73,15 @@ pub fn prove_sumcheck_basefold<A, F, P, NTT, Channel, Data>(
 
 	let n_vars = nodes
 		.iter()
-		.flatten()
 		.map(|node| node.message.log_len())
 		.max()
 		.expect("at least one oracle");
-	let log_n_oracles = nodes.len().trailing_zeros() as usize;
+	let log_n_oracles = log2_ceil_usize(nodes.len());
 	let n_inner = usize::from(batch_challenge.is_some());
 	assert_eq!(n_vars + log_n_oracles + n_inner, fri_folder.n_rounds());
 
 	// Bit-reverse each node, so that binding high to low is binding the natural order low to high.
-	for node in nodes.iter_mut().flatten() {
+	for node in &mut nodes {
 		bit_reverse_packed(node.message.as_mut_view());
 		bit_reverse_packed(node.transparent.as_mut_view());
 	}

@@ -30,13 +30,13 @@
 //! has the larger `w`, so the merge is again a node of the same form with `n` and `w` of the larger
 //! one, and it is written in place over the larger node's buffers.
 
-use std::{iter, ops::Deref};
+use std::ops::{Deref, DerefMut};
 
 use binius_alloc::Allocator;
 use binius_field::{Field, PackedField, WideMul};
 use binius_ip::sumcheck::RoundCoeffs;
 use binius_ip_prover::sumcheck::round_evals::RoundEvals;
-use binius_math::FieldBuffer;
+use binius_math::{FieldBuffer, line::extrapolate_line};
 use binius_utils::rayon::{
 	prelude::*,
 	task_size::{IndexedParallelIteratorExt, WorkPerItem},
@@ -67,14 +67,15 @@ enum Big {
 	Hi,
 }
 
-/// Binds the oracle-index variables of `nodes`, which are indexed by oracle with absent trailing
-/// oracles `None`, and returns the single merged node.
+/// Binds the oracle-index variables of `nodes`, which are in oracle-index order, and returns the
+/// single merged node.
 ///
-/// `round` is called once per bound variable with that round's polynomial and returns the verifier
-/// challenge. The sum claim is the total of the nodes' claims, and the merged node's claim is the
-/// claim after the last round.
+/// The oracle count is implicitly padded to a power of two with zero oracles. `round` is called
+/// once per bound variable with that round's polynomial and returns the verifier challenge. The sum
+/// claim is the total of the nodes' claims, and the merged node's claim is the claim after the last
+/// round.
 pub fn bind_oracle_index_variables<P, A, F>(
-	mut nodes: Vec<Option<IndexNode<P, A>>>,
+	mut nodes: Vec<IndexNode<P, A>>,
 	mut round: impl FnMut(&RoundCoeffs<F>) -> F,
 ) -> IndexNode<P, A>
 where
@@ -82,19 +83,23 @@ where
 	F: Field,
 	P: PackedField<Scalar = F>,
 {
-	assert!(nodes.len().is_power_of_two());
 	while nodes.len() > 1 {
-		let claim = nodes.iter().flatten().map(|node| node.claim).sum::<F>();
+		let claim = nodes.iter().map(|node| node.claim).sum::<F>();
+
+		// An unpaired last node is paired with an absent, zero oracle.
+		let mut pairs = Vec::with_capacity(nodes.len().div_ceil(2));
+		let mut unpaired = nodes.into_iter();
+		while let Some(lo) = unpaired.next() {
+			pairs.push((lo, unpaired.next()));
+		}
 
 		// Each pair's sampled evaluations `(R(1), R(∞))`.
 		// The pairs are taken mutably only because the node buffers are `Send` but not `Sync`.
-		let pair_evals = nodes
-			.par_chunks_mut(2)
-			.map(|pair| match (&pair[0], &pair[1]) {
-				(Some(lo), Some(hi)) => [hi.claim, eval_inf(lo, hi)],
-				(Some(lo), None) => [F::ZERO, lo.claim],
-				(None, None) => [F::ZERO, F::ZERO],
-				(None, Some(_)) => unreachable!("absent oracles trail the present ones"),
+		let pair_evals = pairs
+			.par_iter_mut()
+			.map(|(lo, hi)| match hi {
+				Some(hi) => [hi.claim, eval_inf(lo, hi)],
+				None => [F::ZERO, lo.claim],
 			})
 			.collect::<Vec<_>>();
 		let [y_1, y_inf] = pair_evals
@@ -104,34 +109,29 @@ where
 		let coeffs = RoundEvals::<F, 2>([y_1, y_inf]).interpolate(claim);
 		let challenge = round(&coeffs);
 
-		nodes = nodes
-			.par_chunks_mut(2)
+		nodes = pairs
+			.into_par_iter()
 			.zip(pair_evals)
-			.map(|(pair, evals)| match (pair[0].take(), pair[1].take()) {
-				(Some(lo), Some(hi)) => {
+			.map(|((mut lo, hi), evals)| match hi {
+				Some(hi) => {
 					let claim = RoundEvals::<F, 2>(evals)
 						.interpolate(lo.claim + hi.claim)
 						.evaluate(&challenge);
-					Some(fold_pair(lo, hi, challenge, claim))
+					fold_pair(lo, hi, challenge, claim)
 				}
-				(Some(mut lo), None) => {
+				None => {
 					// `lo + α(lo + 0)`
 					let scale = F::ONE + challenge;
 					scale_in_place(&mut lo.message, P::broadcast(scale));
 					scale_in_place(&mut lo.transparent, P::broadcast(scale));
 					lo.claim *= scale.square();
-					Some(lo)
+					lo
 				}
-				(None, None) => None,
-				(None, Some(_)) => unreachable!("absent oracles trail the present ones"),
 			})
 			.collect();
 	}
 
-	nodes
-		.pop()
-		.flatten()
-		.expect("the first oracle is always present")
+	nodes.pop().expect("at least one oracle")
 }
 
 fn scale_in_place<P: PackedField>(
@@ -145,38 +145,42 @@ fn scale_in_place<P: PackedField>(
 		.for_each(|word| *word *= scale);
 }
 
-/// The geometry of merging a smaller node into a larger one.
-struct Shape {
-	n_big: usize,
-	n_small: usize,
-	/// `min(w_small, n_big)`: the repeat period of the small node's message, within `x < 2^n_big`.
-	log_period: usize,
-}
-
-fn shape<P: PackedField, A: Allocator>(big: &IndexNode<P, A>, small: &IndexNode<P, A>) -> Shape {
+/// `min(w_small, n_big)`: the repeat period of the small node's message, within `x < 2^n_big`.
+fn log_period<P: PackedField, A: Allocator>(
+	big: &IndexNode<P, A>,
+	small: &IndexNode<P, A>,
+) -> usize {
 	assert!(small.log_len() <= big.log_len());
 	assert!(small.log_w <= big.log_w); // nested supports
-	Shape {
-		n_big: big.log_len(),
-		n_small: small.log_len(),
-		log_period: small.log_w.min(big.log_len()),
-	}
+	small.log_w.min(big.log_len())
 }
 
-/// The small node's buffer as the words it occupies at the end of a block.
+/// Entry `x` of `buffer` lifted to the top of each `2^log_period` block.
+fn lifted<P: PackedField>(
+	buffer: &FieldBuffer<P, impl Deref<Target = [P]>>,
+	log_period: usize,
+	x: usize,
+) -> P::Scalar {
+	let start = (1 << log_period) - buffer.len();
+	(x & ((1 << log_period) - 1))
+		.checked_sub(start)
+		.map_or(P::Scalar::ZERO, |j| buffer.get(j))
+}
+
+/// The words at the end of each period block of the lifted `buffer`.
 ///
-/// A node narrower than one packed word gets a single word, written to `padded`, with the buffer in
-/// its top lanes and zero below.
+/// A buffer narrower than one packed word is lifted into `padded`, which holds it once if the
+/// period is at least a word, and tiled across the lanes if the period is narrower.
 fn words_of<'a, P: PackedField>(
 	buffer: &'a FieldBuffer<P, impl Deref<Target = [P]>>,
+	log_period: usize,
 	padded: &'a mut [P; 1],
 ) -> &'a [P] {
 	if buffer.log_len() >= P::LOG_WIDTH {
 		buffer.as_ref()
 	} else {
-		let n_zeros = P::WIDTH - buffer.len();
-		padded[0] =
-			P::from_scalars(iter::repeat_n(P::Scalar::ZERO, n_zeros).chain(buffer.iter_scalars()));
+		let log_block = log_period.min(P::LOG_WIDTH);
+		padded[0] = P::from_scalars((0..P::WIDTH).map(|x| lifted(buffer, log_block, x)));
 		padded
 	}
 }
@@ -194,62 +198,81 @@ where
 	} else {
 		(hi, lo)
 	};
-	let shape = shape(big, small);
+	let n_big = big.log_len();
+	let log_period = log_period(big, small);
 
-	if shape.log_period >= P::LOG_WIDTH {
-		let (mut g_padded, mut t_padded) = ([P::zero()], [P::zero()]);
-		let g_small = words_of(&small.message, &mut g_padded);
-		let t_small = words_of(&small.transparent, &mut t_padded);
-		let g_big = big.message.as_ref();
-		let t_big = big.transparent.as_ref();
-
-		let period = 1usize << (shape.log_period - P::LOG_WIDTH);
-		// Where the small buffers start: in each period block, and in the whole space.
-		let g_start = period - g_small.len();
-		let t_start = t_big.len() - t_small.len();
-
-		// One flat loop over words, so it splits across threads for any number of period blocks.
-		let wide = (0..t_big.len())
-			.into_par_iter()
-			.with_min_task(WorkPerItem::FieldMuls)
-			.map(|i| {
-				let mut g = g_big[i];
-				if let Some(j) = (i & (period - 1)).checked_sub(g_start) {
-					g += g_small[j];
-				}
-				let mut t = t_big[i];
-				if let Some(j) = i.checked_sub(t_start) {
-					t += t_small[j];
-				}
-				P::wide_mul(g, t)
-			})
-			.sum::<<P as WideMul>::Output>();
-		P::reduce(wide).iter().sum()
-	} else {
-		// A period narrower than a packed word: go scalar by scalar.
-		// The claims already hold `<gL, tL> + <gS, tS>`, so only the cross terms are left to
-		// multiply. The small node is tiny, but the larger one need not be, so this splits too.
-		let period_mask = (1usize << shape.log_period) - 1;
-		let message_start = (1usize << shape.log_period) - (1 << shape.n_small);
-		let transparent_start = (1usize << shape.n_big) - (1 << shape.n_small);
-		let (g_big, t_big) = (big.message.as_view(), big.transparent.as_view());
-		let (g_small, t_small) = (small.message.as_view(), small.transparent.as_view());
-		let cross = (0..1usize << shape.n_big)
-			.into_par_iter()
-			.with_min_task(WorkPerItem::FieldMuls)
+	if n_big < P::LOG_WIDTH {
+		return (0..1 << n_big)
 			.map(|x| {
-				let mut acc = F::ZERO;
-				if let Some(j) = (x & period_mask).checked_sub(message_start) {
-					acc += g_small.get(j) * t_big.get(x);
-				}
-				if let Some(j) = x.checked_sub(transparent_start) {
-					acc += g_big.get(x) * t_small.get(j);
-				}
-				acc
+				(big.message.get(x) + lifted(&small.message, log_period, x))
+					* (big.transparent.get(x) + lifted(&small.transparent, n_big, x))
 			})
-			.sum::<F>();
-		lo.claim + hi.claim + cross
+			.sum();
 	}
+
+	let (mut g_padded, mut t_padded) = ([P::zero()], [P::zero()]);
+	let g_small = words_of(&small.message, log_period, &mut g_padded);
+	let t_small = words_of(&small.transparent, n_big, &mut t_padded);
+	let g_big = big.message.as_ref();
+	let t_big = big.transparent.as_ref();
+
+	let period = 1usize << log_period.saturating_sub(P::LOG_WIDTH);
+	// Where the small buffers start: in each period block, and in the whole space.
+	let g_start = period - g_small.len();
+	let t_start = t_big.len() - t_small.len();
+
+	// One flat loop over words, so it splits across threads for any number of period blocks.
+	let wide = (0..t_big.len())
+		.into_par_iter()
+		.with_min_task(WorkPerItem::FieldMuls)
+		.map(|i| {
+			let mut g = g_big[i];
+			if let Some(j) = (i & (period - 1)).checked_sub(g_start) {
+				g += g_small[j];
+			}
+			let mut t = t_big[i];
+			if let Some(j) = i.checked_sub(t_start) {
+				t += t_small[j];
+			}
+			P::wide_mul(g, t)
+		})
+		.sum::<<P as WideMul>::Output>();
+	P::reduce(wide).iter().sum()
+}
+
+/// Sets `big` to `big + c_small · (big + small↑)` in place, where `small↑` is `small` lifted to the
+/// top of each `2^log_period` block of `big`.
+fn fold_lifted_into<P: PackedField>(
+	big: &mut FieldBuffer<P, impl DerefMut<Target = [P]>>,
+	small: &FieldBuffer<P, impl Deref<Target = [P]>>,
+	log_period: usize,
+	c_small: P::Scalar,
+) {
+	let c_big = P::Scalar::ONE + c_small;
+
+	if big.log_len() < P::LOG_WIDTH {
+		for x in 0..big.len() {
+			let folded = extrapolate_line(big.get(x), lifted(small, log_period, x), c_small);
+			big.set(x, folded);
+		}
+		return;
+	}
+
+	let mut padded = [P::zero()];
+	let small = words_of(small, log_period, &mut padded);
+	let period = 1usize << log_period.saturating_sub(P::LOG_WIDTH);
+	let start = period - small.len();
+	let (c_big, c_small) = (P::broadcast(c_big), P::broadcast(c_small));
+
+	// One flat loop over words, so it splits across threads for any number of period blocks.
+	big.as_mut()
+		.par_iter_mut()
+		.enumerate()
+		.with_min_task(WorkPerItem::FieldMuls)
+		.for_each(|(i, word)| match (i & (period - 1)).checked_sub(start) {
+			Some(j) => *word = extrapolate_line(*word, small[j], c_small),
+			None => *word *= c_big,
+		});
 }
 
 /// Folds `lo + α(lo + hi)` of the pair in place into the larger node's buffers.
@@ -271,76 +294,26 @@ where
 	} else {
 		(Big::Hi, hi, lo)
 	};
-	let shape = shape(&big, &small);
+	let n_big = big.log_len();
+	let log_period = log_period(&big, &small);
 
-	// The result is `c_big · big + c_small · small↑`.
-	let (c_big, c_small) = match big_side {
-		Big::Lo => (F::ONE + alpha, alpha),
-		Big::Hi => (alpha, F::ONE + alpha),
+	// The result is `(1 + c_small) · big + c_small · small↑`.
+	let c_small = match big_side {
+		Big::Lo => alpha,
+		Big::Hi => F::ONE + alpha,
 	};
 
-	if shape.log_period >= P::LOG_WIDTH {
-		let period = 1usize << (shape.log_period - P::LOG_WIDTH);
-		let (mut g_padded, mut t_padded) = ([P::zero()], [P::zero()]);
-		let g_small = words_of(&small.message, &mut g_padded);
-		let t_small = words_of(&small.transparent, &mut t_padded);
-		let (c_big, c_small) = (P::broadcast(c_big), P::broadcast(c_small));
-
-		// Each period block of the message holds the small message in its high words.
-		let g_start = period - g_small.len();
-		big.message
-			.as_mut()
-			.par_iter_mut()
-			.enumerate()
-			.with_min_task(WorkPerItem::FieldMuls)
-			.for_each(|(i, word)| {
-				*word *= c_big;
-				if let Some(j) = (i & (period - 1)).checked_sub(g_start) {
-					*word += c_small * g_small[j];
-				}
-			});
-		// The transparent holds it once, in the high words.
-		let n_words = big.transparent.as_ref().len();
-		let (rest, suffix) = big
-			.transparent
-			.as_mut()
-			.split_at_mut(n_words - t_small.len());
-		suffix
-			.par_iter_mut()
-			.zip(t_small)
-			.with_min_task(WorkPerItem::FieldMuls)
-			.for_each(|(word, &small_word)| *word = c_big * *word + c_small * small_word);
-		rest.par_iter_mut()
-			.with_min_task(WorkPerItem::FieldMuls)
-			.for_each(|word| *word *= c_big);
-	} else {
-		let period_mask = (1usize << shape.log_period) - 1;
-		let message_start = (1usize << shape.log_period) - (1 << shape.n_small);
-		let transparent_start = (1usize << shape.n_big) - (1 << shape.n_small);
-		for x in 0..1usize << shape.n_big {
-			let position = x & period_mask;
-			let small_g = if position >= message_start {
-				small.message.get(position - message_start)
-			} else {
-				F::ZERO
-			};
-			let small_t = if x >= transparent_start {
-				small.transparent.get(x - transparent_start)
-			} else {
-				F::ZERO
-			};
-			big.message
-				.set(x, c_big * big.message.get(x) + c_small * small_g);
-			big.transparent
-				.set(x, c_big * big.transparent.get(x) + c_small * small_t);
-		}
-	}
+	fold_lifted_into(&mut big.message, &small.message, log_period, c_small);
+	// The transparent holds the small one once, at the top of the whole space.
+	fold_lifted_into(&mut big.transparent, &small.transparent, n_big, c_small);
 	big.claim = claim;
 	big
 }
 
 #[cfg(test)]
 mod tests {
+	use std::iter;
+
 	use binius_alloc::GlobalAllocator;
 	use binius_field::{Ghash128b, PackedGhash1x128b, PackedGhash4x128b, Random};
 	use rand::{SeedableRng, rngs::StdRng};
@@ -401,15 +374,14 @@ mod tests {
 			let (g, t) = (random(&mut rng, n), random(&mut rng, n));
 			g_ref.push(lift_message(&g, w));
 			t_ref.push(lift_transparent(&t));
-			nodes.push(Some(IndexNode::<P, GlobalAllocator> {
+			nodes.push(IndexNode::<P, GlobalAllocator> {
 				message: FieldBuffer::from_values(&g),
 				transparent: FieldBuffer::from_values(&t),
 				log_w: w,
 				claim: dot(&g, &t),
-			}));
+			});
 		}
 		let n_oracles = specs.len().next_power_of_two();
-		nodes.resize_with(n_oracles, || None);
 		g_ref.resize(n_oracles, vec![F::ZERO; 1 << N_VARS]);
 		t_ref.resize(n_oracles, vec![F::ZERO; 1 << N_VARS]);
 
@@ -477,9 +449,14 @@ mod tests {
 			// larger buffers, with one period block and with many
 			&[(5, 5), (5, 5)],
 			&[(5, 5), (1, 2)],
-			// a padded trailing oracle
+			// a period narrower than a 4x packed word, against a wider larger node
+			&[(5, 5), (0, 1)],
+			&[(1, 1), (5, 5)],
+			// an unpaired trailing oracle
 			&[(4, 4), (3, 4), (1, 3)],
 			&[(1, 1), (3, 3), (4, 4), (2, 3)],
+			// buffers narrower than a 4x packed word, and unpaired nodes in consecutive rounds
+			&[(1, 1), (0, 0), (2, 2), (2, 2), (5, 5)],
 		];
 		for (seed, specs) in cases.iter().enumerate() {
 			check::<P>(specs, seed as u64);
