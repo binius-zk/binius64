@@ -12,7 +12,7 @@ use binius_transcript::{
 	fiat_shamir::{CanSample, Challenger},
 };
 
-use crate::channel::IOPProverChannel;
+use crate::channel::{IOPProverChannel, Transparent};
 
 /// Oracle handle returned by [`NaiveProverChannel::send_oracle`].
 #[derive(Debug, Clone, Copy)]
@@ -150,7 +150,7 @@ where
 
 	fn prove_multi_oracle_relation(
 		&mut self,
-		operands: impl IntoIterator<Item = (Self::Oracle, FieldBuffer<P>)>,
+		operands: impl IntoIterator<Item = (Self::Oracle, Transparent<P>)>,
 		_claim: P::Scalar,
 	) {
 		// For the naive channel, we write each transparent polynomial to the transcript so the
@@ -168,6 +168,14 @@ where
 			);
 
 			// Write the transparent polynomial to the transcript
+			let transparent = match transparent {
+				Transparent::Dense(buffer) => buffer,
+				Transparent::OneHot { log_len, index } => {
+					let mut buffer = FieldBuffer::zeros(log_len);
+					buffer.set(index, F::ONE);
+					buffer
+				}
+			};
 			self.transcript
 				.message()
 				.write_scalar_iter(transparent.iter_scalars());

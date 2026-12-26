@@ -25,7 +25,7 @@ use rand::{CryptoRng, SeedableRng, rngs::StdRng};
 
 use crate::{
 	basefold::{index_rounds::IndexNode, prove_sumcheck_basefold},
-	channel::IOPProverChannel,
+	channel::{IOPProverChannel, Transparent},
 	fri::{self, FRIFoldProver, MaskedCodeword},
 	merkle_channel::MerkleIPProverChannel,
 };
@@ -59,7 +59,7 @@ struct CommittedOracleData<P: PackedField, C, Data: Deref<Target = [P]>> {
 
 /// A relation queued by [`IOPProverChannel::prove_multi_oracle_relation`]: its operands, each an
 /// oracle with the transparent multilinear it is opened against, backed by the caller's allocator.
-type Relation<P, Data> = Vec<(BaseFoldOracle, FieldBuffer<P, Data>)>;
+type Relation<P, Data> = Vec<(BaseFoldOracle, Transparent<P, Data>)>;
 
 /// A prover channel that uses ZK BaseFold for all oracle commitments and openings.
 ///
@@ -365,9 +365,10 @@ fn prove_batch_zk_basefold<A, F, P, NTT, Channel>(
 ///
 /// Returns each round oracle's `T_i`, in round order. A round in no relation gets `T_i = 0`.
 ///
-/// Each `t_ji` is accumulated into only its oracle's block of `T_i`, so it costs only that block's
-/// size. A round whose first operand is in relation 0, with weight 1, and spans the whole round
-/// oracle takes that operand as its accumulator with no copy.
+/// Each dense `t_ji` is accumulated into only its oracle's block of `T_i`, so it costs only that
+/// block's size, and a one-hot `t_ji` costs one addition. A round whose first operand is dense, in
+/// relation 0 with weight 1, and spans the whole round oracle takes that operand as its accumulator
+/// with no copy.
 ///
 /// Mirrors [`binius_iop::basefold::channel`]'s verifier-side batching.
 fn batch_relations<A, F, P, Channel>(
@@ -389,14 +390,29 @@ where
 		for (oracle, transparent) in operands {
 			let log_len = layouts[oracle.round].log_len;
 			let slot = &mut accumulators[oracle.round];
-			if slot.is_none() && j == 0 && transparent.log_len() == log_len {
+			match transparent {
 				// Weight 1 and spans the whole round oracle: take it as the accumulator.
-				*slot = Some(transparent);
-				continue;
+				Transparent::Dense(buffer)
+					if slot.is_none() && j == 0 && buffer.log_len() == log_len =>
+				{
+					*slot = Some(buffer);
+				}
+				Transparent::Dense(buffer) => {
+					let accumulator =
+						slot.get_or_insert_with(|| FieldBuffer::zeros_in(alloc, log_len));
+					let mut block = accumulator.chunk_mut(buffer.log_len(), oracle.block_offset);
+					accumulate_scaled_buffer(block.chunk(), buffer.as_view(), P::broadcast(mu_j));
+				}
+				Transparent::OneHot {
+					log_len: block_log_len,
+					index,
+				} => {
+					let accumulator =
+						slot.get_or_insert_with(|| FieldBuffer::zeros_in(alloc, log_len));
+					let i = (oracle.block_offset << block_log_len) + index;
+					accumulator.set(i, accumulator.get(i) + mu_j);
+				}
 			}
-			let accumulator = slot.get_or_insert_with(|| FieldBuffer::zeros_in(alloc, log_len));
-			let mut block = accumulator.chunk_mut(transparent.log_len(), oracle.block_offset);
-			accumulate_scaled_buffer(block.chunk(), transparent.as_view(), P::broadcast(mu_j));
 		}
 	}
 
@@ -563,7 +579,7 @@ where
 
 	fn prove_multi_oracle_relation(
 		&mut self,
-		operands: impl IntoIterator<Item = (Self::Oracle, FieldBuffer<P, A::Vec<P>>)>,
+		operands: impl IntoIterator<Item = (Self::Oracle, Transparent<P, A::Vec<P>>)>,
 		_claim: P::Scalar,
 	) {
 		// Queue the relation; the actual opening (sumchecks + combined
@@ -582,13 +598,20 @@ where
 					oracle.spec.log_msg_len(),
 					"transparent log_len must match the oracle's"
 				);
-				debug_assert!(
-					transparent
-						.iter_scalars()
-						.skip(oracle.spec.len)
-						.all(|value| value == F::ZERO),
-					"an operand's transparent must vanish above its oracle's length"
-				);
+				match &transparent {
+					Transparent::Dense(buffer) => debug_assert!(
+						buffer
+							.iter_scalars()
+							.skip(oracle.spec.len)
+							.all(|value| value == F::ZERO),
+						"an operand's transparent must vanish above its oracle's length"
+					),
+					// An index past the oracle would land in a round-mate's block.
+					Transparent::OneHot { index, .. } => assert!(
+						*index < oracle.spec.len,
+						"a one-hot operand's index must be below its oracle's length"
+					),
+				}
 				(oracle, transparent)
 			})
 			.collect();
@@ -626,7 +649,7 @@ mod tests {
 	use proptest::prelude::*;
 	use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
 
-	use super::IOPProverChannel;
+	use super::{IOPProverChannel, Transparent};
 	use crate::{basefold::compiler::BaseFoldProverCompiler, fri};
 
 	type StdChallenger = HasherChallenger<StdDigest>;
@@ -1256,8 +1279,8 @@ mod tests {
 			.collect::<Vec<_>>();
 		prover_channel.prove_multi_oracle_relation(
 			[
-				(oracles[0], transparent_0.clone()),
-				(oracles[1], transparent_1.clone()),
+				(oracles[0], Transparent::Dense(transparent_0.clone())),
+				(oracles[1], Transparent::Dense(transparent_1.clone())),
 			],
 			spanning_claim,
 		);
@@ -1321,8 +1344,9 @@ mod tests {
 	/// Runs a prove/verify cycle over oracles grouped into rounds, with a challenge between rounds.
 	///
 	/// Each oracle is `(len, is_zk)`. Its buffer is random above `len` too, which no relation may
-	/// see, and it carries two relations whose transparents vanish above `len`. If `tamper`, the
-	/// verifier's first claim is corrupted. Returns whether verification accepted.
+	/// see, and it carries a one-hot relation on its last entry, queued twice, and two dense
+	/// relations whose transparents vanish above `len`. If `tamper`, the verifier's first dense
+	/// claim is corrupted. Returns whether verification accepted.
 	fn run_round_trip<P: PackedField<Scalar = Ghash128b>>(
 		rounds: &[Vec<(usize, bool)>],
 		tamper: bool,
@@ -1382,6 +1406,18 @@ mod tests {
 			}
 			IPProverChannel::sample(&mut prover_channel);
 		}
+		// The one-hot relations are queued first, so they also open a round's accumulator.
+		// Each is queued twice, so two weights must add up at the same index.
+		for (&oracle, (buffer, _)) in
+			iter::zip(&oracles, &data).flat_map(|pair| iter::repeat_n(pair, 2))
+		{
+			let index = oracle.spec.len - 1;
+			let one_hot = Transparent::OneHot {
+				log_len: oracle.spec.log_msg_len(),
+				index,
+			};
+			prover_channel.prove_multi_oracle_relation([(oracle, one_hot)], buffer.get(index));
+		}
 		for (&oracle, (_, relations)) in iter::zip(&oracles, &data) {
 			for (transparent, claim) in relations {
 				prover_channel.prove_oracle_relation(oracle, transparent.clone(), *claim);
@@ -1401,6 +1437,16 @@ mod tests {
 				v_oracles.push(verifier_channel.recv_oracle(len, true).unwrap());
 			}
 			IPVerifierChannel::sample(&mut verifier_channel);
+		}
+		let specs = rounds.iter().flatten();
+		for (&oracle, (&(len, _), (buffer, _))) in
+			iter::zip(&v_oracles, iter::zip(specs, &data)).flat_map(|pair| iter::repeat_n(pair, 2))
+		{
+			let mut indicator = FieldBuffer::<P>::zeros(buffer.log_len());
+			indicator.set(len - 1, F::ONE);
+			verifier_channel
+				.verify_oracle_relation(oracle, eq_eval_fn(indicator), buffer.get(len - 1))
+				.expect("verify_oracle_relation only queues");
 		}
 		for (position, (&oracle, (_, relations))) in iter::zip(&v_oracles, data).enumerate() {
 			for (index, (transparent, claim)) in relations.into_iter().enumerate() {

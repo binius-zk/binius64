@@ -14,11 +14,14 @@ use binius_iop::{
 	fri,
 	merkle_tree::BinaryMerkleTreeScheme,
 };
-use binius_iop_prover::{basefold::compiler::BaseFoldProverCompiler, channel::IOPProverChannel};
+use binius_iop_prover::{
+	basefold::compiler::BaseFoldProverCompiler,
+	channel::{IOPProverChannel, Transparent},
+};
 use binius_ip::channel::IPVerifierChannel;
 use binius_ip_prover::channel::IPProverChannel;
 use binius_math::{
-	FieldBuffer, FieldSlice,
+	FieldSlice,
 	ntt::{NeighborsLastSingleThread, domain_context::GaoMateerOnTheFly},
 };
 use binius_spartan_frontend::{
@@ -80,7 +83,7 @@ where
 
 	fn prove_multi_oracle_relation(
 		&mut self,
-		operands: impl IntoIterator<Item = (Self::Oracle, FieldBuffer<OptimalPackedB128>)>,
+		operands: impl IntoIterator<Item = (Self::Oracle, Transparent<OptimalPackedB128>)>,
 		claim: B128,
 	) {
 		self.targets.push(claim);
