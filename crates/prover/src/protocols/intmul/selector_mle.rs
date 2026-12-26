@@ -341,7 +341,7 @@ mod tests {
 				(0..1 << n_vars)
 					.map(|i| {
 						let bit = words.get(i).is_some_and(|word| word.extract_bit(b));
-						if bit { F::ONE } else { F::ZERO }
+						F::from_bool(bit)
 					})
 					.collect_vec()
 			})

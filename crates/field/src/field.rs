@@ -117,6 +117,11 @@ pub trait FieldOps:
 	/// Returns the one element (multiplicative identity).
 	fn one() -> Self;
 
+	/// Returns [`one`](Self::one) if `v` is true and [`zero`](Self::zero) otherwise.
+	fn from_bool(v: bool) -> Self {
+		if v { Self::one() } else { Self::zero() }
+	}
+
 	/// Transpose the subfield elements in a slice of field elements.
 	///
 	/// ## Arguments

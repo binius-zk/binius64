@@ -244,13 +244,7 @@ mod tests {
 				// The index is wider than `usize` on 32-bit targets, so the vertex is built from
 				// `u64`.
 				let vertex = (0..log_len)
-					.map(|i| {
-						if (index >> i) & 1 == 1 {
-							B128::ONE
-						} else {
-							B128::ZERO
-						}
-					})
+					.map(|i| B128::from_bool((index >> i) & 1 == 1))
 					.collect::<Vec<_>>();
 				eq_ind(&point, &vertex)
 			})
@@ -267,11 +261,7 @@ mod tests {
 
 		for position in 0..1u64 << log_len {
 			let vertex = index_to_hypercube_point::<B128>(log_len, position as usize);
-			let bit = if bits.indices().contains(&position) {
-				B128::ONE
-			} else {
-				B128::ZERO
-			};
+			let bit = B128::from_bool(bits.indices().contains(&position));
 			assert_eq!(evaluate_sparse_b1_multilinear(&bits, &vertex), bit);
 			assert_eq!(evaluate_sparse_b1_multilinear_native(&bits, &vertex), bit);
 		}

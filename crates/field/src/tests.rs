@@ -146,11 +146,7 @@ where
 
 	let elems: Vec<P> = (0..degree)
 		.map(|i| {
-			P::from_fn(|_k| {
-				P::Scalar::from_bases(
-					(0..degree).map(|j| if j == i { FSub::ONE } else { FSub::ZERO }),
-				)
-			})
+			P::from_fn(|_k| P::Scalar::from_bases((0..degree).map(|j| FSub::from_bool(j == i))))
 		})
 		.collect();
 

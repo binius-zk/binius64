@@ -192,7 +192,7 @@ where
 mod tests {
 	use binius_alloc::GlobalAllocator;
 	use binius_core::word::Word;
-	use binius_field::{Field, FieldOps};
+	use binius_field::FieldOps;
 	use binius_ip_prover::sumcheck::{prove_single_mlecheck, quadratic_mlecheck_prover};
 	use binius_math::test_utils::{Packed128b, random_scalars};
 	use binius_transcript::{ProverTranscript, fiat_shamir::HasherChallenger};
@@ -229,7 +229,7 @@ mod tests {
 			(0..1 << n_vars)
 				.map(|i| {
 					let bit = words.get(i).is_some_and(|word| word.extract_bit(0));
-					if bit { F::ONE } else { F::ZERO }
+					F::from_bool(bit)
 				})
 				.collect::<FieldBuffer<P>>()
 		});
