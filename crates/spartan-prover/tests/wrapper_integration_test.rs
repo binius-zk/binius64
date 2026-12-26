@@ -25,7 +25,6 @@ use binius_spartan_frontend::{
 	circuit_builder::{CircuitBuilder, ConstraintBuilder, WitnessGenerator},
 	circuits::powers,
 	compiler::compile,
-	constraint_system::BlindingInfo,
 };
 use binius_spartan_prover::{
 	IOPProver,
@@ -112,13 +111,8 @@ fn test_zk_wrapped_prove_verify() {
 	let (inner_cs, inner_layout) = compile(inner_builder);
 
 	// === Step 2: Setup inner IOP verifier and IOP prover ===
-	let inner_cs = ConstraintSystemPadded::new(
-		inner_cs,
-		BlindingInfo {
-			n_dummy_constraints: 0,
-		},
-	);
-	let inner_layout = inner_layout.with_blinding(*inner_cs.blinding_info());
+	let inner_cs = ConstraintSystemPadded::new(inner_cs);
+	let inner_layout = inner_layout.with_blinding();
 
 	let inner_iop_verifier = IOPVerifier::new(inner_cs.clone());
 	let inner_iop_prover = IOPProver::new(inner_cs.clone());
@@ -139,9 +133,8 @@ fn test_zk_wrapped_prove_verify() {
 	// === Step 4: Build outer padded constraint system ===
 	let log_inv_rate = 1;
 	let n_test_queries = fri::calculate_n_test_queries(SECURITY_BITS, log_inv_rate);
-	let blinding_info = BlindingInfo::default();
-	let outer_cs = ConstraintSystemPadded::new(outer_cs, blinding_info);
-	let outer_layout = Arc::new(outer_layout.with_blinding(*outer_cs.blinding_info()));
+	let outer_cs = ConstraintSystemPadded::new(outer_cs);
+	let outer_layout = Arc::new(outer_layout.with_blinding());
 
 	// === Step 5: Make combined proof compiler (inner + outer oracle schedule) ===
 	let outer_iop_verifier = IOPVerifier::new(outer_cs.clone());

@@ -188,10 +188,7 @@ mod tests {
 			circuit_builder::CircuitBuilder, circuits::powers, compiler::compile,
 		};
 
-		use crate::{
-			IOPVerifier,
-			constraint_system::{BlindingInfo, ConstraintSystemPadded},
-		};
+		use crate::{IOPVerifier, constraint_system::ConstraintSystemPadded};
 
 		// Build a power7 circuit: assert that x^7 = y.
 		fn power7_circuit<Builder: CircuitBuilder>(
@@ -211,8 +208,7 @@ mod tests {
 		let (cs, _layout) = compile(constraint_builder);
 
 		// Build IOPVerifier directly from the constraint system.
-		let blinding_info = BlindingInfo::default();
-		let cs = ConstraintSystemPadded::new(cs, blinding_info);
+		let cs = ConstraintSystemPadded::new(cs);
 		let iop_verifier = IOPVerifier::new(cs);
 		let cs = iop_verifier.constraint_system();
 		let public_size = 1 << cs.log_public();

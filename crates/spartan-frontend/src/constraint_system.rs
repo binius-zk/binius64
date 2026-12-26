@@ -355,17 +355,6 @@ impl<F: Field> ConstraintSystem<F> {
 	}
 }
 
-/// Random padding appended to a committed segment.
-///
-/// The padding masks the evaluations of the segment sent in the clear. (The codeword symbols FRI
-/// opens are hidden by the ZK pad in the BaseFold layer.)
-/// Every committed segment carries the same amount, so each is padded on its own.
-#[derive(Debug, Clone, Copy)]
-pub struct BlindingInfo {
-	/// The number of random dummy multiplication constraints that must be added.
-	pub n_dummy_constraints: usize,
-}
-
 /// Dummy multiplication constraints appended to every committed segment.
 ///
 /// A wire in no constraint has coefficient zero in the wiring relation.
@@ -387,15 +376,13 @@ pub struct BlindingInfo {
 ///
 /// Two constraints break that: `a` and `b` of each are free, and the distribution they induce
 /// on `(A_S, B_S, C_S)` is statistically close to uniform.
-const N_DUMMY_CONSTRAINTS: usize = 2;
+pub const N_DUMMY_CONSTRAINTS: usize = 2;
 
-impl Default for BlindingInfo {
-	fn default() -> Self {
-		Self {
-			n_dummy_constraints: N_DUMMY_CONSTRAINTS,
-		}
-	}
-}
+/// The number of wires of random padding in each committed segment: three per dummy constraint.
+///
+/// The padding masks the evaluations of the segment sent in the clear. (The codeword symbols FRI
+/// opens are hidden by the ZK pad in the BaseFold layer.)
+pub const BLINDING_SIZE: usize = 3 * N_DUMMY_CONSTRAINTS;
 
 #[derive(Debug, Clone)]
 pub struct WitnessLayout<F: Field> {
@@ -462,17 +449,12 @@ impl<F: Field> WitnessLayout<F> {
 		}
 	}
 
-	pub fn with_blinding(self, info: BlindingInfo) -> Self {
-		// Both committed segments carry the same blinding: 3 wires per dummy constraint, which
-		// mask the evaluations sent in the clear.
-		//
-		// Keep this in sync with the padded constraint system in the verifier crate.
-		let blinding_size = 3 * info.n_dummy_constraints;
-
-		let total_precommit = self.n_precommit as usize + blinding_size;
+	/// Grows the committed segments to make room for [`BLINDING_SIZE`] wires of padding each.
+	pub fn with_blinding(self) -> Self {
+		let total_precommit = self.n_precommit as usize + BLINDING_SIZE;
 		let log_precommit = log2_ceil_usize(total_precommit) as u32;
 
-		let total_private = self.n_private as usize + blinding_size;
+		let total_private = self.n_private as usize + BLINDING_SIZE;
 		let log_private = log2_ceil_usize(total_private) as u32;
 
 		Self {

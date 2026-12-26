@@ -47,7 +47,7 @@ fn test_power7_circuit_prover_verifier() {
 		Prover::<OptimalPackedB128, StdHashSuite>::setup(&verifier).expect("prover setup failed");
 
 	let cs = verifier.constraint_system();
-	let layout = layout.with_blinding(*cs.blinding_info());
+	let layout = layout.with_blinding();
 
 	// Choose test values: x = random, y = x^7
 	let mut rng = StdRng::seed_from_u64(0);
@@ -106,8 +106,7 @@ fn test_tampered_derived_value_fails_verification() {
 	let prover =
 		Prover::<OptimalPackedB128, StdHashSuite>::setup(&verifier).expect("prover setup failed");
 
-	let cs = verifier.constraint_system();
-	let layout = layout.with_blinding(*cs.blinding_info());
+	let layout = layout.with_blinding();
 
 	let mut rng = StdRng::seed_from_u64(0);
 	let x_val = B128::random(&mut rng);

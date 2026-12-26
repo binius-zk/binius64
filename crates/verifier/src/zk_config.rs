@@ -32,10 +32,7 @@ use binius_iop::{
 	merkle_tree::BinaryMerkleTreeScheme,
 };
 use binius_ip::channel::WordIPVerifierChannel;
-use binius_spartan_frontend::{
-	compiler::compile,
-	constraint_system::{BlindingInfo, WitnessLayout},
-};
+use binius_spartan_frontend::{compiler::compile, constraint_system::WitnessLayout};
 use binius_spartan_verifier::{
 	IOPVerifier as IronSpartanIOPVerifier,
 	constraint_system::ConstraintSystemPadded,
@@ -109,9 +106,8 @@ where
 
 		// Pad the outer constraint system for zero-knowledge.
 		let n_test_queries = fri::calculate_n_test_queries(SECURITY_BITS, log_inv_rate);
-		let blinding_info = BlindingInfo::default();
-		let outer_cs = ConstraintSystemPadded::new(outer_cs, blinding_info);
-		let outer_layout = Arc::new(outer_layout.with_blinding(*outer_cs.blinding_info()));
+		let outer_cs = ConstraintSystemPadded::new(outer_cs);
+		let outer_layout = Arc::new(outer_layout.with_blinding());
 		let outer_iop_verifier = IronSpartanIOPVerifier::new(outer_cs);
 
 		// Transcript layout: outer precommit oracle first (committed at wrapper construction),

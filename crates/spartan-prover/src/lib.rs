@@ -54,12 +54,10 @@ use binius_math::{
 	univariate::evaluate_univariate,
 };
 use binius_spartan_frontend::constraint_system::{
-	MulConstraint, Witness, WitnessIndex, WitnessSegment,
+	MulConstraint, N_DUMMY_CONSTRAINTS, Witness, WitnessIndex, WitnessSegment,
 };
 use binius_spartan_verifier::{
-	Verifier,
-	constraint_system::{BlindingInfo, ConstraintSystemPadded},
-	wiring::evaluate_wiring_mle_public,
+	Verifier, constraint_system::ConstraintSystemPadded, wiring::evaluate_wiring_mle_public,
 };
 use binius_transcript::{ProverTranscript, fiat_shamir::Challenger};
 use binius_utils::{SerializeBytes, checked_arithmetics::checked_log_2, rayon::prelude::*};
@@ -147,13 +145,11 @@ impl<F: Field> IOPProver<F> {
 		A: Allocator,
 	{
 		let cs = &self.constraint_system;
-		let precommit_blinding = *cs.blinding_info();
 		let precommit_packed = pack_and_blind_witness::<_, _, P>(
 			alloc,
 			cs.log_precommit() as usize,
 			witness.precommit(),
 			cs.n_precommit() as usize,
-			&precommit_blinding,
 			rng,
 		);
 		let precommit_oracle = channel.send_oracle(precommit_packed.as_view());
@@ -248,13 +244,11 @@ impl<F: Field> IOPProver<F> {
 		};
 
 		// Pack private witness into field elements and add blinding
-		let blinding_info = cs.blinding_info();
 		let private_packed = pack_and_blind_witness::<_, _, P>(
 			alloc,
 			cs.log_private() as usize,
 			witness.private(),
 			cs.n_private() as usize,
-			blinding_info,
 			&mut rng,
 		);
 
@@ -476,7 +470,6 @@ fn pack_and_blind_witness<A: Allocator, F: Field, P: PackedField<Scalar = F>>(
 	log_private: usize,
 	private: &[F],
 	n_private: usize,
-	blinding_info: &BlindingInfo,
 	mut rng: impl CryptoRng,
 ) -> FieldVec<P, A> {
 	// Growing a pooled buffer past the block it was handed would reallocate and free that block at
@@ -507,7 +500,7 @@ fn pack_and_blind_witness<A: Allocator, F: Field, P: PackedField<Scalar = F>>(
 
 	// Set random values for dummy constraint wires (A * B = C) after the actual private wires
 	let constraint_wire_base = n_private;
-	for i in 0..blinding_info.n_dummy_constraints {
+	for i in 0..N_DUMMY_CONSTRAINTS {
 		let a = F::random(&mut rng);
 		let b = F::random(&mut rng);
 		let c = a * b;
