@@ -43,9 +43,9 @@ use crate::{
 /// ## Arguments
 ///
 /// * `nodes` - per round oracle, in oracle-index order, its γ-folded message `M^γ_r`, transparent
-///   `T_r`, both in natural order, and the log of the message's repeat period; padded with `None`
-///   to a power of two
-/// * `eval_claim` - the target `Σ_{X,Z} G · T`
+///   `T_r`, both in natural order, the log of the message's repeat period, and the claim `<M^γ_r,
+///   T_r>`; padded with `None` to a power of two. The target `Σ_{X,Z} G · T` is the sum of the
+///   claims
 /// * `batch_challenge` - the masking challenge `γ`; folds each interleaved `[M_r ‖ ω_r]` codeword
 ///   in the FRI inner (unbatch) round, which carries no round polynomial
 /// * `fri_folder` - the combined FRI fold prover, with `n_rounds == n_inner + log_n_oracles +
@@ -57,7 +57,6 @@ use crate::{
 /// The verifier asserts that it matches the final sumcheck value when it runs the matching opening.
 pub fn prove_sumcheck_basefold<A, F, P, NTT, Channel, Data>(
 	mut nodes: Vec<Option<IndexNode<P, A>>>,
-	eval_claim: F,
 	batch_challenge: Option<F>,
 	mut fri_folder: FRIFoldProver<'_, F, P, NTT, Channel::Commitment, Data>,
 	channel: &mut Channel,
@@ -95,7 +94,7 @@ pub fn prove_sumcheck_basefold<A, F, P, NTT, Channel, Data>(
 	}
 
 	// The oracle-index rounds, on the per-round buffers.
-	let (merged, claim) = bind_oracle_index_variables(nodes, eval_claim, |round_coeffs| {
+	let merged = bind_oracle_index_variables(nodes, |round_coeffs| {
 		// Send the round coefficients first: on a commitment round, `execute_fold_round` commits
 		// the folded codeword and writes its root, which must land after the coefficients.
 		channel.send_many(round_coeffs.clone().truncate().coeffs());
@@ -108,6 +107,7 @@ pub fn prove_sumcheck_basefold<A, F, P, NTT, Channel, Data>(
 	let IndexNode {
 		message,
 		transparent,
+		claim,
 		..
 	} = merged;
 
