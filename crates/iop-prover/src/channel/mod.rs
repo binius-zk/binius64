@@ -5,31 +5,11 @@
 pub mod grinding;
 pub mod naive;
 
-use std::ops::Deref;
-
 use binius_alloc::Allocator;
 use binius_field::PackedField;
 use binius_iop::channel::OracleSpec;
 use binius_ip_prover::channel::IPProverChannel;
-use binius_math::{FieldBuffer, FieldSlice};
-
-/// The prover's form of a relation operand's transparent multilinear.
-pub enum Transparent<P: PackedField, Data: Deref<Target = [P]> = Vec<P>> {
-	/// Every evaluation over the hypercube.
-	Dense(FieldBuffer<P, Data>),
-	/// The indicator of one hypercube vertex: one at `index`, zero elsewhere.
-	OneHot { log_len: usize, index: usize },
-}
-
-impl<P: PackedField, Data: Deref<Target = [P]>> Transparent<P, Data> {
-	/// The base-2 logarithm of the number of hypercube evaluations.
-	pub const fn log_len(&self) -> usize {
-		match self {
-			Self::Dense(buffer) => buffer.log_len(),
-			Self::OneHot { log_len, .. } => *log_len,
-		}
-	}
-}
+use binius_math::{FieldBuffer, FieldSlice, StructuredBuffer};
 
 /// Channel for IOP provers that extends the IP prover channel with oracle operations.
 ///
@@ -70,7 +50,8 @@ pub trait IOPProverChannel<P: PackedField, A: Allocator>: IPProverChannel<P::Sca
 	/// oracle may appear in any number of relations, and more than once in one.
 	///
 	/// Each transparent must vanish on every index at or above its oracle's [`OracleSpec::len`],
-	/// so the relation does not depend on the channel's padding.
+	/// so the relation does not depend on the channel's padding. A transparent may also be zero
+	/// outside one aligned block, and say so through its structure.
 	///
 	/// The channel owns the transparents until the opening runs, so they are drawn from the
 	/// caller's allocator `A` — a pooled buffer stays pooled all the way through the opening.
@@ -84,7 +65,7 @@ pub trait IOPProverChannel<P: PackedField, A: Allocator>: IPProverChannel<P::Sca
 	///   queued relations is drawn only after the queue closes.
 	fn prove_multi_oracle_relation(
 		&mut self,
-		operands: impl IntoIterator<Item = (Self::Oracle, Transparent<P, A::Vec<P>>)>,
+		operands: impl IntoIterator<Item = (Self::Oracle, StructuredBuffer<P, A::Vec<P>>)>,
 		claim: P::Scalar,
 	);
 
@@ -97,6 +78,6 @@ pub trait IOPProverChannel<P: PackedField, A: Allocator>: IPProverChannel<P::Sca
 		transparent: FieldBuffer<P, A::Vec<P>>,
 		claim: P::Scalar,
 	) {
-		self.prove_multi_oracle_relation([(oracle, Transparent::Dense(transparent))], claim);
+		self.prove_multi_oracle_relation([(oracle, transparent.into())], claim);
 	}
 }

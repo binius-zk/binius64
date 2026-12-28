@@ -6,13 +6,13 @@ use binius_alloc::GlobalAllocator;
 use binius_field::{Field, PackedField};
 use binius_iop::channel::OracleSpec;
 use binius_ip_prover::channel::IPProverChannel;
-use binius_math::{FieldBuffer, FieldSlice};
+use binius_math::{FieldSlice, StructuredBuffer};
 use binius_transcript::{
 	ProverTranscript,
 	fiat_shamir::{CanSample, Challenger},
 };
 
-use crate::channel::{IOPProverChannel, Transparent};
+use crate::channel::IOPProverChannel;
 
 /// Oracle handle returned by [`NaiveProverChannel::send_oracle`].
 #[derive(Debug, Clone, Copy)]
@@ -150,7 +150,7 @@ where
 
 	fn prove_multi_oracle_relation(
 		&mut self,
-		operands: impl IntoIterator<Item = (Self::Oracle, Transparent<P>)>,
+		operands: impl IntoIterator<Item = (Self::Oracle, StructuredBuffer<P, Vec<P>>)>,
 		_claim: P::Scalar,
 	) {
 		// For the naive channel, we write each transparent polynomial to the transcript so the
@@ -168,14 +168,7 @@ where
 			);
 
 			// Write the transparent polynomial to the transcript
-			let transparent = match transparent {
-				Transparent::Dense(buffer) => buffer,
-				Transparent::OneHot { log_len, index } => {
-					let mut buffer = FieldBuffer::zeros(log_len);
-					buffer.set(index, F::ONE);
-					buffer
-				}
-			};
+			let transparent = transparent.materialize(&GlobalAllocator);
 			self.transcript
 				.message()
 				.write_scalar_iter(transparent.iter_scalars());

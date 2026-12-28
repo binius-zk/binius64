@@ -13,7 +13,7 @@ use binius_iop::{
 };
 use binius_ip_prover::channel::{IPProverChannel, WordIPProverChannel};
 use binius_math::{
-	FieldBuffer, FieldSlice, FieldSliceMut, inner_product::inner_product_par,
+	FieldBuffer, FieldSlice, FieldSliceMut, StructuredBuffer, inner_product::inner_product_par,
 	line::extrapolate_line, ntt::AdditiveNTT,
 };
 use binius_utils::rayon::{
@@ -25,7 +25,7 @@ use rand::{CryptoRng, SeedableRng, rngs::StdRng};
 
 use crate::{
 	basefold::{index_rounds::IndexNode, prove_sumcheck_basefold},
-	channel::{IOPProverChannel, Transparent},
+	channel::IOPProverChannel,
 	fri::{self, FRIFoldProver, MaskedCodeword},
 	merkle_channel::MerkleIPProverChannel,
 };
@@ -57,9 +57,19 @@ struct CommittedOracleData<P: PackedField, C, Data: Deref<Target = [P]>> {
 	message: FieldBuffer<P, Data>,
 }
 
-/// A relation queued by [`IOPProverChannel::prove_multi_oracle_relation`]: its operands, each an
-/// oracle with the transparent multilinear it is opened against, backed by the caller's allocator.
-type Relation<P, Data> = Vec<(BaseFoldOracle, Transparent<P, Data>)>;
+/// One operand of a relation queued by [`IOPProverChannel::prove_multi_oracle_relation`]: a
+/// transparent multilinear over a round oracle, zero outside one block.
+struct Operand<P: PackedField, Data: Deref<Target = [P]>> {
+	/// The round of the oracle the transparent is opened against.
+	round: usize,
+	/// The transparent's explicit block, backed by the caller's allocator.
+	block: FieldBuffer<P, Data>,
+	/// The position of `block` in the round oracle, in units of the block's size.
+	block_index: usize,
+}
+
+/// The operands of one queued relation.
+type Relation<P, Data> = Vec<Operand<P, Data>>;
 
 /// A prover channel that uses ZK BaseFold for all oracle commitments and openings.
 ///
@@ -365,10 +375,9 @@ fn prove_batch_zk_basefold<A, F, P, NTT, Channel>(
 ///
 /// Returns each round oracle's `T_i`, in round order. A round in no relation gets `T_i = 0`.
 ///
-/// Each dense `t_ji` is accumulated into only its oracle's block of `T_i`, so it costs only that
-/// block's size, and a one-hot `t_ji` costs one addition. A round whose first operand is dense, in
-/// relation 0 with weight 1, and spans the whole round oracle takes that operand as its accumulator
-/// with no copy.
+/// Only the explicit block of each `t_ji` is accumulated into `T_i`, so it costs only that block's
+/// size. A round whose first operand is in relation 0, with weight 1, and has an explicit block
+/// that spans the whole round oracle takes that block as its accumulator with no copy.
 ///
 /// Mirrors [`binius_iop::basefold::channel`]'s verifier-side batching.
 fn batch_relations<A, F, P, Channel>(
@@ -387,32 +396,22 @@ where
 
 	let mut accumulators = layouts.iter().map(|_| None).collect::<Vec<_>>();
 	for (j, (mu_j, operands)) in izip!(powers(mu), relations).enumerate() {
-		for (oracle, transparent) in operands {
-			let log_len = layouts[oracle.round].log_len;
-			let slot = &mut accumulators[oracle.round];
-			match transparent {
+		for Operand {
+			round,
+			block,
+			block_index,
+		} in operands
+		{
+			let log_len = layouts[round].log_len;
+			let slot = &mut accumulators[round];
+			if slot.is_none() && j == 0 && block.log_len() == log_len {
 				// Weight 1 and spans the whole round oracle: take it as the accumulator.
-				Transparent::Dense(buffer)
-					if slot.is_none() && j == 0 && buffer.log_len() == log_len =>
-				{
-					*slot = Some(buffer);
-				}
-				Transparent::Dense(buffer) => {
-					let accumulator =
-						slot.get_or_insert_with(|| FieldBuffer::zeros_in(alloc, log_len));
-					let mut block = accumulator.chunk_mut(buffer.log_len(), oracle.block_offset);
-					accumulate_scaled_buffer(block.chunk(), buffer.as_view(), P::broadcast(mu_j));
-				}
-				Transparent::OneHot {
-					log_len: block_log_len,
-					index,
-				} => {
-					let accumulator =
-						slot.get_or_insert_with(|| FieldBuffer::zeros_in(alloc, log_len));
-					let i = (oracle.block_offset << block_log_len) + index;
-					accumulator.set(i, accumulator.get(i) + mu_j);
-				}
+				*slot = Some(block);
+				continue;
 			}
+			let accumulator = slot.get_or_insert_with(|| FieldBuffer::zeros_in(alloc, log_len));
+			let mut dst = accumulator.chunk_mut(block.log_len(), block_index);
+			accumulate_scaled_buffer(dst.chunk(), block.as_view(), P::broadcast(mu_j));
 		}
 	}
 
@@ -579,7 +578,7 @@ where
 
 	fn prove_multi_oracle_relation(
 		&mut self,
-		operands: impl IntoIterator<Item = (Self::Oracle, Transparent<P, A::Vec<P>>)>,
+		operands: impl IntoIterator<Item = (Self::Oracle, StructuredBuffer<P, A::Vec<P>>)>,
 		_claim: P::Scalar,
 	) {
 		// Queue the relation; the actual opening (sumchecks + combined
@@ -598,21 +597,21 @@ where
 					oracle.spec.log_msg_len(),
 					"transparent log_len must match the oracle's"
 				);
-				match &transparent {
-					Transparent::Dense(buffer) => debug_assert!(
-						buffer
-							.iter_scalars()
-							.skip(oracle.spec.len)
-							.all(|value| value == F::ZERO),
-						"an operand's transparent must vanish above its oracle's length"
-					),
-					// An index past the oracle would land in a round-mate's block.
-					Transparent::OneHot { index, .. } => assert!(
-						*index < oracle.spec.len,
-						"a one-hot operand's index must be below its oracle's length"
-					),
+				let log_len = transparent.log_len();
+				let (block, index) = transparent.into_block();
+				debug_assert!(
+					block
+						.iter_scalars()
+						.enumerate()
+						.all(|(i, value)| value == F::ZERO
+							|| (index << block.log_len()) + i < oracle.spec.len),
+					"an operand's transparent must vanish above its oracle's length"
+				);
+				Operand {
+					round: oracle.round,
+					block_index: (oracle.block_offset << (log_len - block.log_len())) + index,
+					block,
 				}
-				(oracle, transparent)
 			})
 			.collect();
 		self.relations.push(operands);
@@ -638,7 +637,7 @@ mod tests {
 	use binius_ip::channel::IPVerifierChannel;
 	use binius_ip_prover::channel::IPProverChannel;
 	use binius_math::{
-		FieldBuffer,
+		FieldBuffer, StructuredBuffer,
 		inner_product::inner_product_buffers,
 		multilinear::eq::eq_ind_partial_eval,
 		ntt::{NeighborsLastSingleThread, domain_context::GaoMateerOnTheFly},
@@ -649,7 +648,7 @@ mod tests {
 	use proptest::prelude::*;
 	use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
 
-	use super::{IOPProverChannel, Transparent};
+	use super::IOPProverChannel;
 	use crate::{basefold::compiler::BaseFoldProverCompiler, fri};
 
 	type StdChallenger = HasherChallenger<StdDigest>;
@@ -1279,8 +1278,8 @@ mod tests {
 			.collect::<Vec<_>>();
 		prover_channel.prove_multi_oracle_relation(
 			[
-				(oracles[0], Transparent::Dense(transparent_0.clone())),
-				(oracles[1], Transparent::Dense(transparent_1.clone())),
+				(oracles[0], transparent_0.clone().into()),
+				(oracles[1], transparent_1.clone().into()),
 			],
 			spanning_claim,
 		);
@@ -1412,8 +1411,9 @@ mod tests {
 			iter::zip(&oracles, &data).flat_map(|pair| iter::repeat_n(pair, 2))
 		{
 			let index = oracle.spec.len - 1;
-			let one_hot = Transparent::OneHot {
-				log_len: oracle.spec.log_msg_len(),
+			let one_hot = StructuredBuffer::ZeroPadded {
+				inner: Box::new(FieldBuffer::from_values(&[F::ONE]).into()),
+				log_n_blocks: oracle.spec.log_msg_len(),
 				index,
 			};
 			prover_channel.prove_multi_oracle_relation([(oracle, one_hot)], buffer.get(index));
