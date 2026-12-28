@@ -21,7 +21,7 @@ use binius_utils::{DeserializeBytes, checked_arithmetics::log2_ceil_usize};
 use digest::Output;
 
 use crate::{
-	Error, SECURITY_BITS,
+	Error, IOPVerifier, SECURITY_BITS,
 	chip::{ChipIOPVerifier, Scheme},
 	commit::BatchCommitLayout,
 	config::B128,
@@ -30,9 +30,9 @@ use crate::{
 
 /// IOP verifier for a composite M4 system.
 ///
-/// The main chip runs once, so it is verified by the Binius64 verifier: its inout values are the
+/// The main chip runs once, so it is verified by [`IOPVerifier`]: its inout values are the
 /// statement, known to the verifier and not committed. Each numbered chip runs once per call that
-/// reaches it, so it is verified by this crate's data-parallel [`ChipIOPVerifier`] over a batch of
+/// reaches it, so it is verified by the data-parallel [`ChipIOPVerifier`] over a batch of
 /// instances, with its inout values committed alongside the private ones.
 ///
 /// The sub-proofs share one channel, and so one Fiat-Shamir transcript and one combined FRI
@@ -48,7 +48,7 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct IOPVerifierM4 {
 	/// The verifier for the main chip, which runs once.
-	main: crate::IOPVerifier,
+	main: IOPVerifier,
 	/// The verifier for each numbered chip's batch of instances, indexed by chip ID.
 	chips: Vec<ChipIOPVerifier>,
 }
@@ -62,10 +62,8 @@ impl IOPVerifierM4 {
 	pub fn new(cs: &ConstraintSystemM4) -> Self {
 		// The main chip's inout values are the statement, so its public segment spans the
 		// constants and the inout values both.
-		let main = crate::IOPVerifier::new(
-			cs.main.cs.clone(),
-			cs.main.cs.log_public_words(InoutSegment::Public),
-		);
+		let main =
+			IOPVerifier::new(cs.main.cs.clone(), cs.main.cs.log_public_words(InoutSegment::Public));
 
 		let chips = cs
 			.chips
@@ -81,7 +79,7 @@ impl IOPVerifierM4 {
 	}
 
 	/// The verifier for the main chip.
-	pub const fn main(&self) -> &crate::IOPVerifier {
+	pub const fn main(&self) -> &IOPVerifier {
 		&self.main
 	}
 

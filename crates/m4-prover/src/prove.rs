@@ -164,7 +164,7 @@ impl IOPProver {
 		// The six columns are the `(lo, hi)` word pairs of the two multiplicands and the product of
 		// every constraint over every instance, laid out constraint-major. They are kept alongside
 		// the check output, since the BitAnd sumcheck re-reads them. BinMul commits no oracle, so
-		// nothing is added to `oracle_specs`.
+		// nothing is added to `oracle_schedule`.
 		let bmul = (!cs.bmul_constraints.is_empty()).then(|| {
 			let columns = {
 				let _scope = tracing::debug_span!("Assemble BinMul witness").entered();
