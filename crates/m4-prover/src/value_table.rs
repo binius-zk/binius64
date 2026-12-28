@@ -10,10 +10,9 @@ use std::ops::Deref;
 use binius_alloc::Allocator;
 use binius_core::{ValueTable, word::Word};
 use binius_field::PackedField;
-use binius_m4_verifier::BatchCommitLayout;
 use binius_math::FieldVec;
 use binius_utils::checked_arithmetics::log2_ceil_usize;
-use binius_verifier::config::B128;
+use binius_verifier::{BatchCommitLayout, config::B128};
 
 /// The committed-multilinear layout for a batch.
 ///

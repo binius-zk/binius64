@@ -18,19 +18,21 @@ use binius_iop::{
 use binius_ip::channel::WordIPVerifierChannel;
 use binius_transcript::{VerifierTranscript, fiat_shamir::Challenger};
 use binius_utils::{DeserializeBytes, checked_arithmetics::log2_ceil_usize};
-use binius_verifier::{Error, SECURITY_BITS, config::B128, protocols::shift::WiringEvalClaim};
 use digest::Output;
 
 use crate::{
+	Error, SECURITY_BITS,
+	chip::{ChipIOPVerifier, Scheme},
 	commit::BatchCommitLayout,
-	verify::{IOPVerifier, Scheme},
+	config::B128,
+	protocols::shift::WiringEvalClaim,
 };
 
 /// IOP verifier for a composite M4 system.
 ///
 /// The main chip runs once, so it is verified by the Binius64 verifier: its inout values are the
 /// statement, known to the verifier and not committed. Each numbered chip runs once per call that
-/// reaches it, so it is verified by this crate's data-parallel [`IOPVerifier`] over a batch of
+/// reaches it, so it is verified by this crate's data-parallel [`ChipIOPVerifier`] over a batch of
 /// instances, with its inout values committed alongside the private ones.
 ///
 /// The sub-proofs share one channel, and so one Fiat-Shamir transcript and one combined FRI
@@ -46,9 +48,9 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct IOPVerifierM4 {
 	/// The verifier for the main chip, which runs once.
-	main: binius_verifier::IOPVerifier,
+	main: crate::IOPVerifier,
 	/// The verifier for each numbered chip's batch of instances, indexed by chip ID.
-	chips: Vec<IOPVerifier>,
+	chips: Vec<ChipIOPVerifier>,
 }
 
 impl IOPVerifierM4 {
@@ -60,7 +62,7 @@ impl IOPVerifierM4 {
 	pub fn new(cs: &ConstraintSystemM4) -> Self {
 		// The main chip's inout values are the statement, so its public segment spans the
 		// constants and the inout values both.
-		let main = binius_verifier::IOPVerifier::new(
+		let main = crate::IOPVerifier::new(
 			cs.main.cs.clone(),
 			cs.main.cs.log_public_words(InoutSegment::Public),
 		);
@@ -71,7 +73,7 @@ impl IOPVerifierM4 {
 			.map(|(chip, n_active)| {
 				let log_instances = log2_ceil_usize(*n_active);
 				let layout = BatchCommitLayout::for_constraint_system(&chip.cs, log_instances);
-				IOPVerifier::new(chip.cs.clone(), layout)
+				ChipIOPVerifier::new(chip.cs.clone(), layout)
 			})
 			.collect();
 
@@ -79,12 +81,12 @@ impl IOPVerifierM4 {
 	}
 
 	/// The verifier for the main chip.
-	pub const fn main(&self) -> &binius_verifier::IOPVerifier {
+	pub const fn main(&self) -> &crate::IOPVerifier {
 		&self.main
 	}
 
 	/// The verifiers for the numbered chips, indexed by chip ID.
-	pub fn chips(&self) -> &[IOPVerifier] {
+	pub fn chips(&self) -> &[ChipIOPVerifier] {
 		&self.chips
 	}
 
@@ -105,7 +107,7 @@ impl IOPVerifierM4 {
 	/// A composite proof is transparent, so no oracle is masked.
 	pub fn oracle_schedule(&self) -> OracleSchedule {
 		let schedules = iter::once(self.main.oracle_schedule(false))
-			.chain(self.chips.iter().map(IOPVerifier::oracle_schedule))
+			.chain(self.chips.iter().map(ChipIOPVerifier::oracle_schedule))
 			.collect::<Vec<_>>();
 		OracleSchedule::from_rounds(
 			schedules

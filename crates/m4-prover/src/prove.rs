@@ -11,7 +11,6 @@ use binius_core::{
 use binius_field::{PackedField, Rijndael8b as B8};
 use binius_hash_prover::ParallelHashSuite;
 use binius_iop_prover::{basefold::compiler::BaseFoldProverCompiler, channel::IOPProverChannel};
-use binius_m4_verifier::{IOPVerifier, Verifier};
 use binius_math::{
 	BinarySubspace,
 	ntt::{NeighborsLastMultiThread, domain_context::GaoMateerPreExpanded},
@@ -26,7 +25,9 @@ use binius_prover::{
 };
 use binius_transcript::{ProverTranscript, fiat_shamir::Challenger};
 use binius_utils::SerializeBytes;
-use binius_verifier::{config::B128, protocols::bitand::AndCheckOutput};
+use binius_verifier::{
+	ChipIOPVerifier, ChipVerifier, config::B128, protocols::bitand::AndCheckOutput,
+};
 use digest::Output;
 
 use crate::{
@@ -46,7 +47,7 @@ pub(crate) type ProverNtt = NeighborsLastMultiThread<GaoMateerPreExpanded<B128>>
 ///
 /// Proving composes the commitment, the reduction, and the ring-switching opening on one
 /// transcript, mirroring
-/// [`IOPVerifier::verify_chip`](binius_m4_verifier::IOPVerifier::verify_chip):
+/// [`ChipIOPVerifier::verify_chip`](binius_verifier::ChipIOPVerifier::verify_chip):
 /// - Pack the table into one B128 multilinear and commit it as the trace oracle.
 /// - Run the AND-check and shift reduction to a claim about the instance-folded witness.
 /// - Ring-switch that claim onto the committed trace and open it.
@@ -73,7 +74,7 @@ pub struct IOPProver {
 
 impl IOPProver {
 	/// Constructs an IOP prover from an IOP verifier and pre-computed shift keys.
-	pub fn new(iop_verifier: IOPVerifier, key_collection: KeyCollection) -> Self {
+	pub fn new(iop_verifier: ChipIOPVerifier, key_collection: KeyCollection) -> Self {
 		Self {
 			cs: iop_verifier.into_constraint_system(),
 			key_collection,
@@ -134,7 +135,8 @@ impl IOPProver {
 		// Its per-bit operand evaluations are bound to the transcript here.
 		// BitAnd then draws the univariate challenge that collapses them.
 		// Committing them first stops a malicious prover choosing them as a function of that
-		// challenge. Do not reorder these, and keep the same order in `IOPVerifier::verify_chip`.
+		// challenge. Do not reorder these, and keep the same order in
+		// `ChipIOPVerifier::verify_chip`.
 		//
 		// The columns are the four operands of every constraint over every instance, laid out
 		// constraint-major.
@@ -157,7 +159,7 @@ impl IOPProver {
 		// SOUNDNESS: the BinMul check runs after the IntMul check and before the BitAnd check
 		// below. Its per-bit operand evaluations are bound to the transcript here, before BitAnd
 		// draws the univariate challenge that collapses them. Do not reorder these, and keep the
-		// same order in `IOPVerifier::verify_chip`.
+		// same order in `ChipIOPVerifier::verify_chip`.
 		//
 		// The six columns are the `(lo, hi)` word pairs of the two multiplicands and the product of
 		// every constraint over every instance, laid out constraint-major. They are kept alongside
@@ -205,7 +207,7 @@ impl IOPProver {
 		// all of them share the instance point `r_rho`. `from_rerand` lifts each claim to the
 		// whole constraint point. The constraint point extends `r_x_star`
 		// when the ZERO set is wider, drawing the extension here, where
-		// `IOPVerifier::verify_chip` does.
+		// `ChipIOPVerifier::verify_chip` does.
 		let log_instances = table.log_instances();
 		let r_rho = rerand.eval_point[..log_instances].to_vec();
 		let claims = OperandClaims::from_rerand(cs, log_instances, z_challenge, &rerand, || {
@@ -310,7 +312,7 @@ where
 	///
 	/// The prover encodes the codeword with the multithreaded NTT, spread across the cores.
 	/// Reusing the verifier's compiler keeps both sides on one set of FRI parameters.
-	pub fn setup(verifier: &Verifier<H>) -> Self {
+	pub fn setup(verifier: &ChipVerifier<H>) -> Self {
 		// Reuse the verifier's evaluation domain so both sides agree on the code: its compiler
 		// fixed that domain as the Gao-Mateer basis of this dimension.
 		let domain_context =
@@ -455,7 +457,7 @@ mod tests {
 			})
 			.unwrap();
 
-		let verifier = Verifier::<StdHashSuite>::setup(&cs, log_instances, 1);
+		let verifier = ChipVerifier::<StdHashSuite>::setup(&cs, log_instances, 1);
 		let prover = Prover::<P, StdHashSuite>::setup(&verifier);
 
 		// One prover, two proofs of the same table: the second reuses the first's freed blocks.
@@ -524,7 +526,7 @@ mod tests {
 			})
 			.unwrap();
 
-		let verifier = Verifier::<StdHashSuite>::setup(&cs, log_instances, 1);
+		let verifier = ChipVerifier::<StdHashSuite>::setup(&cs, log_instances, 1);
 		let prover = Prover::<P, StdHashSuite>::setup(&verifier);
 
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
@@ -580,7 +582,7 @@ mod tests {
 			})
 			.unwrap();
 
-		let verifier = Verifier::<StdHashSuite>::setup(&cs, log_instances, 1);
+		let verifier = ChipVerifier::<StdHashSuite>::setup(&cs, log_instances, 1);
 		let prover = Prover::<P, StdHashSuite>::setup(&verifier);
 
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
@@ -602,7 +604,7 @@ mod tests {
 
 		// Setup once: the verifier fixes the shape and FRI parameters.
 		// The prover inherits them.
-		let verifier = Verifier::<StdHashSuite>::setup(&cs, log_instances, 1);
+		let verifier = ChipVerifier::<StdHashSuite>::setup(&cs, log_instances, 1);
 		let prover = Prover::<P, StdHashSuite>::setup(&verifier);
 
 		// Prover: commit, reduce, and open on a fresh transcript.
@@ -661,7 +663,7 @@ mod tests {
 			.unwrap();
 
 		// Setup once: the verifier fixes the shape and FRI parameters, the prover inherits them.
-		let verifier = Verifier::<StdHashSuite>::setup(&cs, log_instances, 1);
+		let verifier = ChipVerifier::<StdHashSuite>::setup(&cs, log_instances, 1);
 		let prover = Prover::<P, StdHashSuite>::setup(&verifier);
 
 		// Prover: commit both oracles, reduce, and open on a fresh transcript.
@@ -726,7 +728,7 @@ mod tests {
 			"the table commits the inout values with the private ones"
 		);
 
-		let verifier = Verifier::<StdHashSuite>::setup(&cs, log_instances, 1);
+		let verifier = ChipVerifier::<StdHashSuite>::setup(&cs, log_instances, 1);
 		let prover = Prover::<P, StdHashSuite>::setup(&verifier);
 
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
@@ -792,7 +794,7 @@ mod tests {
 			})
 			.unwrap();
 
-		let verifier = Verifier::<StdHashSuite>::setup(&cs, log_instances, 1);
+		let verifier = ChipVerifier::<StdHashSuite>::setup(&cs, log_instances, 1);
 		let prover = Prover::<P, StdHashSuite>::setup(&verifier);
 
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
@@ -858,7 +860,7 @@ mod tests {
 			.unwrap();
 
 		// Prove with the wide packing; the verifier is packing-agnostic.
-		let verifier = Verifier::<StdHashSuite>::setup(&cs, log_instances, 1);
+		let verifier = ChipVerifier::<StdHashSuite>::setup(&cs, log_instances, 1);
 		let prover = Prover::<WideP, StdHashSuite>::setup(&verifier);
 
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
@@ -912,7 +914,7 @@ mod tests {
 			.unwrap();
 
 		// Setup once: the verifier fixes the shape and FRI parameters, the prover inherits them.
-		let verifier = Verifier::<StdHashSuite>::setup(&cs, log_instances, 1);
+		let verifier = ChipVerifier::<StdHashSuite>::setup(&cs, log_instances, 1);
 		let prover = Prover::<P, StdHashSuite>::setup(&verifier);
 
 		// Prover: commit the trace, reduce, and open on a fresh transcript.
@@ -987,7 +989,7 @@ mod tests {
 			.unwrap();
 
 		// Prove with the wide packing; the verifier is packing-agnostic.
-		let verifier = Verifier::<StdHashSuite>::setup(&cs, log_instances, 1);
+		let verifier = ChipVerifier::<StdHashSuite>::setup(&cs, log_instances, 1);
 		let prover = Prover::<WideP, StdHashSuite>::setup(&verifier);
 
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
@@ -1054,7 +1056,7 @@ mod tests {
 			})
 			.unwrap();
 
-		let verifier = Verifier::<StdHashSuite>::setup(&cs, log_instances, 1);
+		let verifier = ChipVerifier::<StdHashSuite>::setup(&cs, log_instances, 1);
 		let prover = Prover::<P, StdHashSuite>::setup(&verifier);
 
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
@@ -1075,7 +1077,7 @@ mod tests {
 		let log_instances = 6;
 		let (cs, table) = setup_batch(log_instances, 1);
 
-		let verifier = Verifier::<StdHashSuite>::setup(&cs, log_instances, 1);
+		let verifier = ChipVerifier::<StdHashSuite>::setup(&cs, log_instances, 1);
 		let prover = Prover::<P, StdHashSuite>::setup(&verifier);
 
 		// Produce a faithful proof, then collect its bytes.
@@ -1124,7 +1126,7 @@ mod tests {
 			})
 			.unwrap();
 
-		let verifier = Verifier::<StdHashSuite>::setup(&cs, log_instances, 1);
+		let verifier = ChipVerifier::<StdHashSuite>::setup(&cs, log_instances, 1);
 		let prover = Prover::<P, StdHashSuite>::setup(&verifier);
 
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());

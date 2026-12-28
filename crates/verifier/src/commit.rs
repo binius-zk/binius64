@@ -3,7 +3,8 @@
 
 use binius_core::constraint_system::{ConstraintSystem, InoutSegment};
 use binius_utils::checked_arithmetics::log2_ceil_usize;
-use binius_verifier::config::LOG_WORDS_PER_ELEM;
+
+use crate::config::LOG_WORDS_PER_ELEM;
 
 /// The committed-multilinear shape for a batch of `2^log_instances` instances.
 ///

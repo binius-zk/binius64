@@ -35,11 +35,10 @@ use binius_circuits::hash_based_sig::{
 use binius_frontend::{CircuitBuilder, CircuitM4, CircuitStat};
 use binius_hash::StdHashSuite;
 use binius_m4_prover::ProverM4;
-use binius_m4_verifier::VerifierM4;
 use binius_prover::OptimalPackedB128;
 use binius_transcript::ProverTranscript;
 use binius_utils::rayon::prelude::*;
-use binius_verifier::config::StdChallenger;
+use binius_verifier::{VerifierM4, config::StdChallenger};
 use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
 use tracing::{debug, info_span, level_filters::LevelFilter};
 use tracing_forest::ForestLayer;
