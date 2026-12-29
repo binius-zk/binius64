@@ -17,7 +17,7 @@
 use std::{marker::PhantomData, sync::Arc};
 
 use binius_core::{
-	constraint_system::{ConstraintSystem, InoutSegment},
+	constraint_system::{InoutSegment, m4::ConstraintSystemM4},
 	word::Word,
 };
 use binius_field::Ghash128b as B128;
@@ -43,18 +43,20 @@ use binius_utils::{DeserializeBytes, SerializeBytes, serialization::Serializatio
 use bytes::{Buf, BufMut};
 use digest::Output;
 
-use crate::{
-	protocols::shift::WiringEvalClaim,
-	verify::{IOPVerifier, SECURITY_BITS},
-};
+use crate::{IOPVerifierM4, protocols::shift::WiringEvalClaim, verify::SECURITY_BITS};
+
+const SERIALIZATION_VERSION: u32 = 2;
 
 /// Zero-knowledge verifier for Binius64 constraint systems.
 ///
-/// Wraps the Binius64 IOP verifier with a Spartan-based ZK wrapper. Call [`Self::setup`] with
+/// Wraps [`IOPVerifierM4`] with a Spartan-based ZK wrapper. Call [`Self::setup`] with
 /// a constraint system, then [`Self::verify`] with public inputs and a proof transcript.
+///
+/// See [`IOPVerifierM4`] for what a composite proof does and does not establish.
 #[derive(Clone)]
 pub struct ZKVerifier<H: HashSuite> {
-	inner_iop_verifier: IOPVerifier,
+	constraint_system: Arc<ConstraintSystemM4>,
+	inner_iop_verifier: IOPVerifierM4,
 	outer_iop_verifier: IronSpartanIOPVerifier<B128>,
 	outer_layout: Arc<WitnessLayout<B128>>,
 	basefold_compiler: BaseFoldVerifierCompiler<B128>,
@@ -67,25 +69,27 @@ where
 	H: HashSuite,
 	Output<H::LeafHash>: DeserializeBytes,
 {
-	/// Constructs a ZK verifier for a constraint system.
-	pub fn setup(constraint_system: ConstraintSystem, log_inv_rate: usize) -> Result<Self, Error> {
+	/// Constructs a ZK verifier for a composite constraint system.
+	///
+	/// # Panics
+	///
+	/// Panics if a chip's constants segment is wider than its hidden segment, as required by
+	/// [`BatchCommitLayout::for_constraint_system`](crate::BatchCommitLayout::for_constraint_system).
+	pub fn setup(cs: &ConstraintSystemM4, log_inv_rate: usize) -> Result<Self, Error> {
 		let _setup_guard = tracing::debug_span!("Setup ZK verifier").entered();
 
-		constraint_system.validate()?;
+		cs.validate()?;
 
-		let log_public_words = constraint_system.log_public_words(InoutSegment::Public);
-
-		let inner_iop_verifier = IOPVerifier::new(constraint_system, log_public_words);
+		let inner_iop_verifier = IOPVerifierM4::new(cs);
 
 		// Symbolically execute the inner verifier to build the outer constraint system.
-		let dummy_inout_words =
-			vec![Word::from_u64(0); inner_iop_verifier.constraint_system().n_inout];
+		let dummy_inout_words = vec![Word::ZERO; cs.main.cs.n_inout];
 
 		let outer_builder = {
 			let _guard = tracing::debug_span!("Build ZK wrapper circuit").entered();
 			let mut builder_channel = IronSpartanBuilderChannel::new();
-			// The wiring claim is dropped rather than discharged: [`Self::verify`] checks it over
-			// the public segment instead, so the circuit built here carries none of it.
+			// The wiring claims are dropped rather than discharged: [`Self::verify`] checks each
+			// over the public segment instead, so the circuit built here carries none of them.
 			let _ = inner_iop_verifier
 				.verify(&dummy_inout_words, &mut builder_channel)
 				.expect("symbolic verify should not fail");
@@ -122,8 +126,10 @@ where
 				true,
 			)
 			.expect("OracleSetupChannel::recv_oracle is infallible");
-			// Discarded: the setup channel performs no real verification.
-			let _ = inner_iop_verifier.verify(&dummy_inout_words, &mut channel);
+			// The wiring claims are dropped: discharging them records no oracle.
+			let _ = inner_iop_verifier
+				.verify(&dummy_inout_words, &mut channel)
+				.expect("verifying against the no-op OracleSetupChannel cannot fail");
 			let public = vec![
 				DummyElem::<B128>::default();
 				1 << outer_iop_verifier.constraint_system().log_public()
@@ -141,6 +147,7 @@ where
 		);
 
 		Ok(Self {
+			constraint_system: Arc::new(cs.clone()),
 			inner_iop_verifier,
 			outer_iop_verifier,
 			outer_layout,
@@ -149,8 +156,8 @@ where
 		})
 	}
 
-	/// Returns a reference to the inner IOP verifier.
-	pub const fn inner_iop_verifier(&self) -> &IOPVerifier {
+	/// Returns a reference to the inner composite IOP verifier.
+	pub const fn inner_iop_verifier(&self) -> &IOPVerifierM4 {
 		&self.inner_iop_verifier
 	}
 
@@ -178,14 +185,16 @@ where
 		&self.basefold_compiler
 	}
 
-	/// Returns the constraint system.
-	pub const fn constraint_system(&self) -> &ConstraintSystem {
-		self.inner_iop_verifier.constraint_system()
+	/// Returns the composite constraint system.
+	pub fn constraint_system(&self) -> &ConstraintSystemM4 {
+		&self.constraint_system
 	}
 
-	/// Returns log2 of the number of public words.
-	pub const fn log_public_words(&self) -> usize {
-		self.inner_iop_verifier.log_public_words()
+	/// Returns the shared handle to the composite constraint system.
+	///
+	/// The prover clones this `Arc` to share the constraint system instead of deep-cloning it.
+	pub fn constraint_system_arc(&self) -> Arc<ConstraintSystemM4> {
+		Arc::clone(&self.constraint_system)
 	}
 
 	/// Returns the log of the inverse Reed–Solomon rate this verifier was set up with.
@@ -211,39 +220,41 @@ where
 
 		// Run the inner IOP verification through the wrapped channel.
 		{
-			let inner_cs = self.inner_iop_verifier.constraint_system();
+			let main_cs = self.inner_iop_verifier.main().constraint_system();
 			let _scope = tracing::debug_span!(
 				"Binius64",
-				n_hidden_words = inner_cs.n_hidden_words(InoutSegment::Public),
-				n_bitand = inner_cs.and_constraints.len(),
-				n_intmul = inner_cs.imul_constraints.len(),
+				n_hidden_words = main_cs.n_hidden_words(InoutSegment::Public),
+				n_bitand = main_cs.and_constraints.len(),
+				n_intmul = main_cs.imul_constraints.len(),
 			)
 			.entered();
 
 			// The statement is observed here, and what comes back is what the IOP verifies
 			// against — the same split the transparent verifier makes.
 			let inout = wrapped_channel.observe_words(inout);
-			let claim = self
+			let claims = self
 				.inner_iop_verifier
 				.verify(&inout, &mut wrapped_channel)?;
 
-			// The wiring claim and every input it reads are public wires of the wrapper circuit, so
-			// tying the claim to the constraint system is an equation between values this verifier
-			// holds. Checking it here keeps the evaluation out of the circuit entirely, and the
-			// wrapper's other two runs — the symbolic build and the prover's replay — emit nothing
-			// for it either.
-			let public_value = |elem| {
-				wrapped_channel
-					.public_value(elem)
-					.expect("a public claim and its inputs are public wires")
-			};
-			WiringEvalClaim {
-				inputs: claim.inputs.iter().map(public_value).collect(),
-				claimed: public_value(&claim.claimed),
-				eval_fn: claim.eval_fn,
+			// Each sub-system's wiring claim and every input it reads are public wires of the
+			// wrapper circuit, so tying each claim to its constraint system is an equation between
+			// values this verifier holds. Checking them here keeps the evaluations out of the
+			// circuit entirely, and the wrapper's other two runs — the symbolic build and the
+			// prover's replay — emit nothing for them either.
+			for claim in claims {
+				let public_value = |elem| {
+					wrapped_channel
+						.public_value(elem)
+						.expect("a public claim and its inputs are public wires")
+				};
+				WiringEvalClaim {
+					inputs: claim.inputs.iter().map(public_value).collect(),
+					claimed: public_value(&claim.claimed),
+					eval_fn: claim.eval_fn,
+				}
+				.check_native()
+				.map_err(crate::error::Error::from)?;
 			}
-			.check_native()
-			.map_err(crate::error::Error::from)?;
 		};
 
 		// Finish runs the outer spartan verification.
@@ -286,8 +297,7 @@ where
 	Output<H::LeafHash>: DeserializeBytes,
 {
 	fn serialize(&self, mut write_buf: impl BufMut) -> Result<(), SerializationError> {
-		const VERSION: u32 = 1;
-		VERSION.serialize(&mut write_buf)?;
+		SERIALIZATION_VERSION.serialize(&mut write_buf)?;
 		self.constraint_system().serialize(&mut write_buf)?;
 		self.log_inv_rate().serialize(write_buf)
 	}
@@ -299,16 +309,15 @@ where
 	Output<H::LeafHash>: DeserializeBytes,
 {
 	fn deserialize(mut read_buf: impl Buf) -> Result<Self, SerializationError> {
-		const VERSION: u32 = 1;
 		let version = u32::deserialize(&mut read_buf)?;
-		if version != VERSION {
+		if version != SERIALIZATION_VERSION {
 			return Err(SerializationError::InvalidConstruction {
 				name: "ZKVerifier::version",
 			});
 		}
-		let constraint_system = ConstraintSystem::deserialize(&mut read_buf)?;
+		let constraint_system = ConstraintSystemM4::deserialize(&mut read_buf)?;
 		let log_inv_rate = usize::deserialize(&mut read_buf)?;
-		Self::setup(constraint_system, log_inv_rate)
+		Self::setup(&constraint_system, log_inv_rate)
 			.map_err(|_| SerializationError::InvalidConstruction { name: "ZKVerifier" })
 	}
 }

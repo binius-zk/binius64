@@ -43,6 +43,22 @@ pub struct IOPProverM4 {
 	chips: Vec<ChipIOPProver>,
 }
 
+/// Derives the shift key collections for every sub-system of an [`IOPVerifierM4`]: main's first
+/// over [`InoutSegment::Public`], then each chip's in ID order over [`InoutSegment::Hidden`].
+///
+/// The two segments are not interchangeable: main's inout values are the statement, whereas each
+/// chip's inout values are committed with its private ones.
+pub fn build_key_collections(iop_verifier: &IOPVerifierM4) -> Vec<KeyCollection> {
+	iter::once(KeyCollection::build(iop_verifier.main().constraint_system(), InoutSegment::Public))
+		.chain(
+			iop_verifier
+				.chips()
+				.iter()
+				.map(|chip| KeyCollection::build(chip.constraint_system(), InoutSegment::Hidden)),
+		)
+		.collect()
+}
+
 impl IOPProverM4 {
 	/// Builds the sub-provers matching an IOP verifier, deriving each one's shift keys.
 	///
@@ -50,22 +66,40 @@ impl IOPProverM4 {
 	/// statement; every chip's are built over the hidden segment, since its inout values are
 	/// committed with the private ones. The two are not interchangeable.
 	pub fn new(iop_verifier: &IOPVerifierM4) -> Self {
-		let main_cs = iop_verifier.main().constraint_system();
+		let key_collections = build_key_collections(iop_verifier);
+		Self::with_key_collections(iop_verifier, key_collections)
+	}
+
+	/// Builds the sub-provers matching an IOP verifier from prebuilt shift keys.
+	///
+	/// # Preconditions
+	///
+	/// * `key_collections` contains one entry for the main chip (built over
+	///   [`InoutSegment::Public`]) followed by one entry per numbered chip in ID order (each built
+	///   over [`InoutSegment::Hidden`])
+	/// * `key_collections.len() == 1 + iop_verifier.chips().len()`
+	///
+	/// # Panics
+	///
+	/// Panics if `key_collections.len() != 1 + iop_verifier.chips().len()`.
+	pub(crate) fn with_key_collections(
+		iop_verifier: &IOPVerifierM4,
+		key_collections: Vec<KeyCollection>,
+	) -> Self {
+		assert_eq!(
+			key_collections.len(),
+			1 + iop_verifier.chips().len(),
+			"expected one key collection for main and one per chip"
+		);
+		let mut keys = key_collections.into_iter();
 		let main = IOPProver::new(
 			iop_verifier.main().clone(),
-			KeyCollection::build(main_cs, InoutSegment::Public),
+			keys.next()
+				.expect("length checked to be at least one above"),
 		);
-
-		let chips = iop_verifier
-			.chips()
-			.iter()
-			.map(|chip| {
-				let key_collection =
-					KeyCollection::build(chip.constraint_system(), InoutSegment::Hidden);
-				ChipIOPProver::new(chip.clone(), key_collection)
-			})
+		let chips = iter::zip(iop_verifier.chips(), keys)
+			.map(|(chip, key_collection)| ChipIOPProver::new(chip.clone(), key_collection))
 			.collect();
-
 		Self { main, chips }
 	}
 

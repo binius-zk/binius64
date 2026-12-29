@@ -12,7 +12,10 @@ pub mod cli;
 pub mod snapshot;
 
 use anyhow::Result;
-use binius_core::constraint_system::{ConstraintSystem, ValueVec};
+use binius_core::constraint_system::{
+	ConstraintSystem, ValueVec,
+	m4::{ConstraintSystemM4, EmbeddedConstraintSystem, WitnessM4},
+};
 use binius_frontend::{CircuitBuilder, WitnessFiller};
 use binius_hash::sha256::Sha256HashSuite;
 use binius_hash_prover::ParallelHashSuite;
@@ -104,6 +107,17 @@ where
 	Ok((verifier, prover))
 }
 
+/// Wraps a single constraint system as a chip-less composite system.
+const fn main_only_cs(cs: ConstraintSystem) -> ConstraintSystemM4 {
+	ConstraintSystemM4 {
+		main: EmbeddedConstraintSystem {
+			cs,
+			chip_calls: Vec::new(),
+		},
+		chips: Vec::new(),
+	}
+}
+
 /// Set up a ZK prover and verifier for the given constraint system using `H` as the Merkle
 /// hash suite.
 pub fn setup_zk<H>(
@@ -115,7 +129,7 @@ where
 	Output<H::LeafHash>: SerializeBytes + DeserializeBytes,
 {
 	let _setup_guard = tracing::info_span!("ZK setup", log_inv_rate).entered();
-	let verifier = ZKVerifier::<H>::setup(cs, log_inv_rate)?;
+	let verifier = ZKVerifier::<H>::setup(&main_only_cs(cs), log_inv_rate)?;
 	let prover = ZKProver::setup(&verifier)?;
 	Ok((verifier, prover))
 }
@@ -139,7 +153,7 @@ where
 	Output<H::LeafHash>: SerializeBytes + DeserializeBytes,
 {
 	let _setup_guard = tracing::info_span!("ZK setup", log_inv_rate).entered();
-	Ok(ZKVerifier::<H>::setup(cs, log_inv_rate)?)
+	Ok(ZKVerifier::<H>::setup(&main_only_cs(cs), log_inv_rate)?)
 }
 
 /// Run the prover and return the raw proof transcript bytes.
@@ -164,13 +178,17 @@ where
 	H: ParallelHashSuite,
 	Output<H::LeafHash>: SerializeBytes + DeserializeBytes,
 {
+	let witness = WitnessM4 {
+		main: witness.clone(),
+		tables: Vec::new(),
+	};
 	let challenger = StdChallenger::default();
 	let _scope = tracing::info_span!("Prove").entered();
 	let mut prover_transcript = ProverTranscript::new(challenger);
 	let mut rng = rand::rng();
 	match message {
-		Some(message) => prover.prove_sig(witness, message, &mut rng, &mut prover_transcript)?,
-		None => prover.prove(witness, &mut rng, &mut prover_transcript)?,
+		Some(message) => prover.prove_sig(&witness, message, &mut rng, &mut prover_transcript)?,
+		None => prover.prove(&witness, &mut rng, &mut prover_transcript)?,
 	}
 	Ok(prover_transcript.finalize())
 }
