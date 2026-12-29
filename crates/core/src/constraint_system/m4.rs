@@ -2,6 +2,9 @@
 
 use std::{borrow::Cow, iter};
 
+use binius_utils::serialization::{DeserializeBytes, SerializationError, SerializeBytes};
+use bytes::{Buf, BufMut};
+
 use super::{ValueVec, constraint::Operand};
 use crate::{
 	ConstraintSystem, Word,
@@ -86,6 +89,24 @@ impl EmbeddedConstraintSystem {
 	}
 }
 
+impl SerializeBytes for EmbeddedConstraintSystem {
+	fn serialize(&self, mut write_buf: impl BufMut) -> Result<(), SerializationError> {
+		self.cs.serialize(&mut write_buf)?;
+		self.chip_calls.serialize(write_buf)
+	}
+}
+
+impl DeserializeBytes for EmbeddedConstraintSystem {
+	fn deserialize(mut read_buf: impl Buf) -> Result<Self, SerializationError>
+	where
+		Self: Sized,
+	{
+		let cs = ConstraintSystem::deserialize(&mut read_buf)?;
+		let chip_calls = Vec::<ChipCall>::deserialize(read_buf)?;
+		Ok(Self { cs, chip_calls })
+	}
+}
+
 /// One invocation of a chip by the constraint system holding this call.
 #[derive(Debug, Clone)]
 pub struct ChipCall {
@@ -109,6 +130,30 @@ pub struct ChipCall {
 	pub inout: Vec<Operand>,
 }
 
+impl SerializeBytes for ChipCall {
+	fn serialize(&self, mut write_buf: impl BufMut) -> Result<(), SerializationError> {
+		self.chip_id.serialize(&mut write_buf)?;
+		self.first_instance.serialize(&mut write_buf)?;
+		self.inout.serialize(write_buf)
+	}
+}
+
+impl DeserializeBytes for ChipCall {
+	fn deserialize(mut read_buf: impl Buf) -> Result<Self, SerializationError>
+	where
+		Self: Sized,
+	{
+		let chip_id = usize::deserialize(&mut read_buf)?;
+		let first_instance = usize::deserialize(&mut read_buf)?;
+		let inout = Vec::<Operand>::deserialize(read_buf)?;
+		Ok(Self {
+			chip_id,
+			first_instance,
+			inout,
+		})
+	}
+}
+
 /// An M4 constraint system.
 ///
 /// An M4 constraint system is essentially defined by the composition of chips, each of which
@@ -124,6 +169,7 @@ pub struct ChipCall {
 /// of a chip before the chip itself, which is what lets one pass assign the instances and one pass
 /// generate the witness. [`Self::validate`] requires the ordering, which makes the call graph
 /// acyclic as a consequence.
+#[derive(Debug, Clone)]
 pub struct ConstraintSystemM4 {
 	/// The entry point of the system. It calls chips, but no chip ID names it, so nothing calls
 	/// it.
@@ -137,6 +183,9 @@ pub struct ConstraintSystemM4 {
 }
 
 impl ConstraintSystemM4 {
+	/// Serialization format version for compatibility checking.
+	pub const SERIALIZATION_VERSION: u32 = 1;
+
 	/// Checks every chip and every chip call, requires the chips to be in topological order, and
 	/// holds the instances the calls name against the ones the call graph gives them.
 	pub fn validate(&self) -> Result<(), ConstraintSystemError> {
@@ -369,6 +418,31 @@ impl ConstraintSystemM4 {
 			}
 		}
 		Ok(())
+	}
+}
+
+impl SerializeBytes for ConstraintSystemM4 {
+	fn serialize(&self, mut write_buf: impl BufMut) -> Result<(), SerializationError> {
+		Self::SERIALIZATION_VERSION.serialize(&mut write_buf)?;
+		self.main.serialize(&mut write_buf)?;
+		self.chips.serialize(write_buf)
+	}
+}
+
+impl DeserializeBytes for ConstraintSystemM4 {
+	fn deserialize(mut read_buf: impl Buf) -> Result<Self, SerializationError>
+	where
+		Self: Sized,
+	{
+		let version = u32::deserialize(&mut read_buf)?;
+		if version != Self::SERIALIZATION_VERSION {
+			return Err(SerializationError::InvalidConstruction {
+				name: "ConstraintSystemM4::version",
+			});
+		}
+		let main = EmbeddedConstraintSystem::deserialize(&mut read_buf)?;
+		let chips = Vec::<(EmbeddedConstraintSystem, usize)>::deserialize(read_buf)?;
+		Ok(Self { main, chips })
 	}
 }
 
@@ -697,5 +771,97 @@ mod tests {
 			),
 			"{err}"
 		);
+	}
+
+	/// Builds a validated composite system with two chips, nested calls, and shifted operands for
+	/// serialization tests.
+	fn create_test_constraint_system_m4() -> ConstraintSystemM4 {
+		let mut cs = system(&[0, 0], vec![chip(&[1]), chip(&[])]);
+		cs.main.cs.constants = vec![Word::from_u64(0xdead_beef)];
+		cs.main.chip_calls[0].inout = vec![
+			vec![ShiftedValueIndex::sll(ValueIndex::inout(0), 5)],
+			vec![
+				ShiftedValueIndex::plain(ValueIndex::private(1)),
+				ShiftedValueIndex::srl(ValueIndex::constant(0), 3),
+			],
+		];
+		cs.chips[0].0.chip_calls[0].inout =
+			vec![vec![ShiftedValueIndex::sar(ValueIndex::inout(2), 7)]];
+		cs.chips[1]
+			.0
+			.cs
+			.zero_constraints
+			.push(ZeroConstraint::plain([ValueIndex::inout(0), ValueIndex::private(0)]));
+		cs.validate().unwrap();
+		cs
+	}
+
+	#[test]
+	fn test_constraint_system_m4_serialization_round_trip() {
+		let original = create_test_constraint_system_m4();
+
+		let mut buf = Vec::new();
+		original.serialize(&mut buf).unwrap();
+
+		let deserialized = ConstraintSystemM4::deserialize(buf.as_slice()).unwrap();
+		deserialized.validate().unwrap();
+
+		assert_eq!(ConstraintSystemM4::SERIALIZATION_VERSION, 1);
+		let mut round_tripped = Vec::new();
+		deserialized.serialize(&mut round_tripped).unwrap();
+		assert_eq!(buf, round_tripped);
+	}
+
+	#[test]
+	fn test_constraint_system_m4_version_mismatch() {
+		let mut buf = Vec::new();
+		999u32.serialize(&mut buf).unwrap();
+
+		let result = ConstraintSystemM4::deserialize(buf.as_slice());
+		assert!(matches!(
+			result,
+			Err(SerializationError::InvalidConstruction {
+				name: "ConstraintSystemM4::version",
+			})
+		));
+	}
+
+	/// Regenerates the reference binary file for `ConstraintSystemM4` version compatibility
+	/// testing.
+	#[test]
+	#[ignore]
+	fn create_constraint_system_m4_reference_binary() {
+		let cs = create_test_constraint_system_m4();
+		let mut buf = Vec::new();
+		cs.serialize(&mut buf).unwrap();
+
+		let test_data_path = std::path::Path::new("test_data/constraint_system_m4_v1.bin");
+		if let Some(parent) = test_data_path.parent() {
+			std::fs::create_dir_all(parent).unwrap();
+		}
+		std::fs::write(test_data_path, &buf).unwrap();
+	}
+
+	#[test]
+	fn test_deserialize_m4_from_reference_binary_file() {
+		let binary_data = include_bytes!("../../test_data/constraint_system_m4_v1.bin");
+
+		let version_bytes = &binary_data[0..4];
+		assert_eq!(
+			version_bytes,
+			ConstraintSystemM4::SERIALIZATION_VERSION.to_le_bytes(),
+			"Binary file version mismatch. If you made breaking changes, increment ConstraintSystemM4::SERIALIZATION_VERSION"
+		);
+
+		let deserialized = ConstraintSystemM4::deserialize(binary_data.as_slice()).unwrap();
+		deserialized.validate().unwrap();
+
+		assert_eq!(deserialized.main.cs.constants, vec![Word::from_u64(0xdead_beef)]);
+		assert_eq!(deserialized.main.chip_calls.len(), 2);
+		assert_eq!(deserialized.main.chip_calls[0].inout.len(), 2);
+		assert_eq!(deserialized.chips.len(), 2);
+		assert_eq!(deserialized.chips[0].1, 2);
+		assert_eq!(deserialized.chips[1].1, 2);
+		assert_eq!(deserialized.chips[1].0.cs.zero_constraints.len(), 1);
 	}
 }

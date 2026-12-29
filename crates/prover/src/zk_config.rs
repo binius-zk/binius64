@@ -6,10 +6,13 @@
 //! Spartan-based zero-knowledge wrapper. The prover counterpart to
 //! [`binius_verifier::zk_config::ZKVerifier`].
 
-use std::{marker::PhantomData, sync::Arc};
+use std::{iter, marker::PhantomData, sync::Arc};
 
 use binius_alloc::BufferPool;
-use binius_core::constraint_system::{ConstraintSystem, InoutSegment, ValueVec};
+use binius_core::constraint_system::{
+	InoutSegment,
+	m4::{ConstraintSystemM4, WitnessM4},
+};
 use binius_field::{Ghash128b as B128, PackedField};
 use binius_hash_prover::ParallelHashSuite;
 use binius_iop_prover::basefold::compiler::BaseFoldProverCompiler;
@@ -19,26 +22,34 @@ use binius_spartan_frontend::constraint_system::WitnessLayout;
 use binius_spartan_prover::wrapper::{ReplayChannel, ZKWrappedProverChannel};
 use binius_transcript::{ProverTranscript, fiat_shamir::Challenger};
 use binius_utils::{DeserializeBytes, SerializeBytes, serialization::SerializationError};
-use binius_verifier::{IOPVerifier, zk_config::ZKVerifier};
+use binius_verifier::{IOPVerifierM4, zk_config::ZKVerifier};
 use bytes::{Buf, BufMut};
 use digest::Output;
 use rand::CryptoRng;
 
-use crate::{IOPProver, protocols::shift::KeyCollection};
+use crate::{
+	ChipIOPProver, IOPProverM4, composite::build_key_collections, protocols::shift::KeyCollection,
+};
 
 type ProverNTT<F> = NeighborsLastMultiThread<GaoMateerPreExpanded<F>>;
 
+const SERIALIZATION_VERSION: u32 = 2;
+
 /// Zero-knowledge prover for Binius64 constraint systems.
 ///
-/// Wraps the Binius64 IOP prover with a Spartan-based ZK wrapper. Call [`Self::setup`] with
+/// Wraps [`IOPProverM4`] with a Spartan-based ZK wrapper. Call [`Self::setup`] with
 /// a [`ZKVerifier`], then [`Self::prove`] with witness data and a proof transcript.
+///
+/// See [`IOPVerifierM4`] for what a composite proof does and does not establish.
 pub struct ZKProver<P, H>
 where
 	P: PackedField<Scalar = B128>,
 	H: ParallelHashSuite,
 {
-	inner_iop_prover: IOPProver,
-	inner_iop_verifier: IOPVerifier,
+	/// Shared with the verifier via an `Arc`, kept for [`SerializeBytes`].
+	constraint_system: Arc<ConstraintSystemM4>,
+	inner_iop_prover: IOPProverM4,
+	inner_iop_verifier: IOPVerifierM4,
 	outer_iop_prover: binius_spartan_prover::IOPProver<B128>,
 	/// Shared with the verifier via an `Arc`, not owned outright.
 	/// Setup skips deep-cloning the layout, and each `prove` shares it with a reference-count
@@ -61,26 +72,26 @@ where
 {
 	/// Constructs a ZK prover from a [`ZKVerifier`].
 	pub fn setup(zk_verifier: &ZKVerifier<H>) -> Result<Self, Error> {
-		let key_collection = {
-			let _guard = tracing::debug_span!("Build key collection").entered();
-			KeyCollection::build(
-				zk_verifier.inner_iop_verifier().constraint_system(),
-				InoutSegment::Public,
-			)
+		let key_collections = {
+			let _guard = tracing::debug_span!("Build key collections").entered();
+			build_key_collections(zk_verifier.inner_iop_verifier())
 		};
-		Self::setup_with_key_collection(zk_verifier, key_collection)
+		Self::setup_with_key_collections(zk_verifier, key_collections)
 	}
 
-	/// Constructs a ZK prover from a verifier and a prebuilt [`KeyCollection`], skipping the
-	/// dominant key-collection build. Private: external callers use [`Self::setup`], or
-	/// [`DeserializeBytes::deserialize`] to reuse a serialized prover.
-	fn setup_with_key_collection(
+	/// Constructs a ZK prover from a verifier and prebuilt [`KeyCollection`]s (main first, then
+	/// chips in ID order), skipping the dominant key-collection build. Private: external callers
+	/// use [`Self::setup`], or [`DeserializeBytes::deserialize`] to reuse a serialized prover.
+	fn setup_with_key_collections(
 		zk_verifier: &ZKVerifier<H>,
-		key_collection: KeyCollection,
+		key_collections: Vec<KeyCollection>,
 	) -> Result<Self, Error> {
-		// Build the inner IOPProver.
+		let constraint_system = zk_verifier.constraint_system_arc();
+
+		// Build the inner IOPProverM4.
 		let inner_iop_verifier = zk_verifier.inner_iop_verifier().clone();
-		let inner_iop_prover = IOPProver::new(inner_iop_verifier.clone(), key_collection);
+		let inner_iop_prover =
+			IOPProverM4::with_key_collections(&inner_iop_verifier, key_collections);
 
 		// Reuse the padded outer constraint system and layout the verifier already built.
 		//
@@ -106,6 +117,7 @@ where
 			BaseFoldProverCompiler::from_verifier_compiler(zk_verifier.basefold_compiler(), ntt);
 
 		Ok(Self {
+			constraint_system,
 			inner_iop_prover,
 			inner_iop_verifier,
 			outer_iop_prover,
@@ -116,25 +128,29 @@ where
 		})
 	}
 
-	/// Returns a reference to the inner IOP prover.
-	pub const fn inner_iop_prover(&self) -> &IOPProver {
+	/// Returns a reference to the inner composite IOP prover.
+	pub const fn inner_iop_prover(&self) -> &IOPProverM4 {
 		&self.inner_iop_prover
 	}
 
-	/// Returns a reference to the KeyCollection.
-	pub const fn key_collection(&self) -> &crate::protocols::shift::KeyCollection {
-		self.inner_iop_prover.key_collection()
-	}
-
-	/// Generates a ZK proof for a witness.
+	/// Generates a ZK proof for a composite witness.
+	///
+	/// ## Preconditions
+	/// * `witness` holds one table per chip of the system this prover was built for
+	/// * `witness` satisfies every sub-system's constraints
+	///
+	/// # Panics
+	///
+	/// Panics if either precondition is violated: a wrong table count fails the inner prover's
+	/// length check, and an unsatisfied witness fails outer witness generation during replay.
 	pub fn prove<Challenger_: Challenger>(
 		&self,
-		witness: &ValueVec,
+		witness: &WitnessM4,
 		mut rng: impl CryptoRng,
 		transcript: &mut ProverTranscript<Challenger_>,
 	) -> Result<(), Error> {
-		// The replay closure captures the public words as a borrowed slice.
-		let inout_words = witness.inout();
+		// The replay closure captures the main chip's public words as a borrowed slice.
+		let inout_words = witness.main.inout();
 
 		// Working buffers for this proof are drawn from the prover's pool, recycling blocks freed
 		// by earlier proofs. The inner IOP proof and the outer wrapper proof (run inside
@@ -157,9 +173,9 @@ where
 					// A faithful replay of the verifier's call sequence, which observes the
 					// statement before delegating.
 					let inout = replay_channel.observe_words(inout_words);
-					// The wiring claim is dropped, as it is in the symbolic build: the verifier
-					// checks it over the public segment, outside the wrapper circuit, so there is
-					// nothing here to fill.
+					// The wiring claims are dropped, as they are in the symbolic build: the
+					// verifier checks each over the public segment, outside the wrapper circuit,
+					// so there is nothing here to fill.
 					let _ = inner_iop_verifier
 						.verify(&inout, replay_channel)
 						.expect("replay verification should not fail");
@@ -169,17 +185,17 @@ where
 
 		// Run the inner IOP proof through the wrapped channel.
 		{
-			let inner_cs = self.inner_iop_prover.constraint_system();
+			let main_cs = self.inner_iop_prover.main().constraint_system();
 			let _scope = tracing::debug_span!(
 				"Binius64",
-				n_hidden_words = inner_cs.n_hidden_words(InoutSegment::Public),
-				n_bitand = inner_cs.and_constraints.len(),
-				n_intmul = inner_cs.imul_constraints.len(),
+				n_hidden_words = main_cs.n_hidden_words(InoutSegment::Public),
+				n_bitand = main_cs.and_constraints.len(),
+				n_intmul = main_cs.imul_constraints.len(),
 			)
 			.entered();
 
 			self.inner_iop_prover
-				.prove::<_, P, _>(witness, &mut wrapped_channel, &alloc)?;
+				.prove::<P, _, _>(witness, &mut wrapped_channel, &alloc)?;
 		}
 
 		// Finish runs the outer spartan proof.
@@ -202,9 +218,17 @@ where
 	///
 	/// Binds `message` into the transcript before any other data, then runs the ordinary
 	/// [`Self::prove`] logic. See [`binius_verifier::signature`] for details.
+	///
+	/// ## Preconditions
+	/// * `witness` holds one table per chip of the system this prover was built for
+	/// * `witness` satisfies every sub-system's constraints
+	///
+	/// # Panics
+	///
+	/// Panics if either precondition is violated; see [`Self::prove`].
 	pub fn prove_sig<Challenger_: Challenger>(
 		&self,
-		witness: &ValueVec,
+		witness: &WitnessM4,
 		message: &[u8],
 		rng: impl CryptoRng,
 		transcript: &mut ProverTranscript<Challenger_>,
@@ -214,9 +238,10 @@ where
 	}
 }
 
-/// Serializes the seed a [`ZKProver`] is built from — constraint system, `log_inv_rate`, and the
-/// prebuilt [`KeyCollection`]. On [`DeserializeBytes::deserialize`] the key collection (the
-/// dominant setup cost) is reused as-is while the cheaper derived state is recomputed.
+/// Serializes the seed a [`ZKProver`] is built from — composite constraint system, `log_inv_rate`,
+/// and the prebuilt [`KeyCollection`]s (main first, then chips in ID order). On
+/// [`DeserializeBytes::deserialize`] the key collections (the dominant setup cost) are reused
+/// as-is while the cheaper derived state is recomputed.
 impl<P, H> SerializeBytes for ZKProver<P, H>
 where
 	P: PackedField<Scalar = B128>,
@@ -224,17 +249,22 @@ where
 	Output<H::LeafHash>: SerializeBytes + DeserializeBytes,
 {
 	fn serialize(&self, mut write_buf: impl BufMut) -> Result<(), SerializationError> {
-		const VERSION: u32 = 1;
-		VERSION.serialize(&mut write_buf)?;
-		self.inner_iop_verifier
-			.constraint_system()
-			.serialize(&mut write_buf)?;
+		SERIALIZATION_VERSION.serialize(&mut write_buf)?;
+		self.constraint_system.as_ref().serialize(&mut write_buf)?;
 		self.basefold_compiler
 			.fri_params()
 			.rs_code()
 			.log_inv_rate()
 			.serialize(&mut write_buf)?;
-		self.inner_iop_prover.key_collection().serialize(write_buf)
+		let key_collections = iter::once(self.inner_iop_prover.main().key_collection())
+			.chain(
+				self.inner_iop_prover
+					.chips()
+					.iter()
+					.map(ChipIOPProver::key_collection),
+			)
+			.collect::<Vec<_>>();
+		key_collections.serialize(write_buf)
 	}
 }
 
@@ -245,19 +275,21 @@ where
 	Output<H::LeafHash>: SerializeBytes + DeserializeBytes,
 {
 	fn deserialize(mut read_buf: impl Buf) -> Result<Self, SerializationError> {
-		const VERSION: u32 = 1;
 		let version = u32::deserialize(&mut read_buf)?;
-		if version != VERSION {
+		if version != SERIALIZATION_VERSION {
 			return Err(SerializationError::InvalidConstruction {
 				name: "ZKProver::version",
 			});
 		}
-		let constraint_system = ConstraintSystem::deserialize(&mut read_buf)?;
+		let constraint_system = ConstraintSystemM4::deserialize(&mut read_buf)?;
 		let log_inv_rate = usize::deserialize(&mut read_buf)?;
-		let key_collection = KeyCollection::deserialize(&mut read_buf)?;
-		let zk_verifier = ZKVerifier::setup(constraint_system, log_inv_rate)
+		let key_collections = Vec::<KeyCollection>::deserialize(&mut read_buf)?;
+		let zk_verifier = ZKVerifier::setup(&constraint_system, log_inv_rate)
 			.map_err(|_| SerializationError::InvalidConstruction { name: "ZKProver" })?;
-		Self::setup_with_key_collection(&zk_verifier, key_collection)
+		if key_collections.len() != 1 + zk_verifier.inner_iop_verifier().chips().len() {
+			return Err(SerializationError::InvalidConstruction { name: "ZKProver" });
+		}
+		Self::setup_with_key_collections(&zk_verifier, key_collections)
 			.map_err(|_| SerializationError::InvalidConstruction { name: "ZKProver" })
 	}
 }
@@ -269,4 +301,311 @@ pub enum Error {
 	InnerProving(#[from] crate::error::Error),
 	#[error("outer proving error: {0}")]
 	OuterProving(#[from] binius_spartan_prover::Error),
+}
+
+#[cfg(test)]
+mod tests {
+	use std::iter;
+
+	use binius_core::{
+		ValueTable, Word,
+		constraint_system::{
+			ZeroConstraint,
+			m4::{ConstraintSystemM4, WitnessM4},
+		},
+	};
+	use binius_field::arch::OptimalPackedB128;
+	use binius_frontend::{CircuitBuilder, Options, hints::Hint};
+	use binius_hash::StdHashSuite;
+	use binius_verifier::config::StdChallenger;
+	use rand::{SeedableRng, rngs::StdRng};
+
+	use super::*;
+	use crate::test_utils::{Crc64ChipCircuit, crc64_chip_circuit, crc64_iso_reference};
+
+	type P = OptimalPackedB128;
+
+	const LOG_INV_RATE: usize = 1;
+	const MESSAGE: [u64; 4] = [0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210, 0, u64::MAX];
+
+	fn crc64_fixture() -> (Crc64ChipCircuit, ConstraintSystemM4, WitnessM4) {
+		let c = crc64_chip_circuit(MESSAGE.len());
+		let cs = c.circuit.to_constraint_system();
+		let witness = c
+			.circuit
+			.generate_witness(|filler| {
+				for (&wire, &word) in iter::zip(&c.input, &MESSAGE) {
+					filler[wire] = Word(word);
+				}
+			})
+			.unwrap();
+
+		let output = c.circuit.main.circuit.witness_index(c.output);
+		assert_eq!(witness.main[output], Word(crc64_iso_reference(&MESSAGE)));
+		witness.verify(&cs).unwrap();
+
+		(c, cs, witness)
+	}
+
+	#[test]
+	fn composite_zk_round_trip_and_serialization() {
+		let (_, cs, witness) = crc64_fixture();
+
+		let zk_verifier = ZKVerifier::<StdHashSuite>::setup(&cs, LOG_INV_RATE).unwrap();
+		let zk_prover = ZKProver::<P, StdHashSuite>::setup(&zk_verifier).unwrap();
+
+		// Verify every inner and outer oracle is marked ZK in the combined compiler schedule.
+		assert!(
+			zk_verifier
+				.basefold_compiler()
+				.oracle_schedule()
+				.specs()
+				.iter()
+				.all(|spec| spec.is_zk)
+		);
+
+		// Direct prove/verify round-trip.
+		let mut rng = StdRng::seed_from_u64(0);
+		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
+		zk_prover
+			.prove(&witness, &mut rng, &mut prover_transcript)
+			.unwrap();
+
+		let mut verifier_transcript = prover_transcript.into_verifier();
+		zk_verifier
+			.verify(witness.main.inout(), &mut verifier_transcript)
+			.unwrap();
+		verifier_transcript.finalize().unwrap();
+
+		// Round-trip both halves through serialization and prove/verify again.
+		let mut prover_bytes = Vec::new();
+		zk_prover.serialize(&mut prover_bytes).unwrap();
+		let zk_prover = ZKProver::<P, StdHashSuite>::deserialize(prover_bytes.as_slice()).unwrap();
+
+		let mut verifier_bytes = Vec::new();
+		zk_verifier.serialize(&mut verifier_bytes).unwrap();
+		let zk_verifier =
+			ZKVerifier::<StdHashSuite>::deserialize(verifier_bytes.as_slice()).unwrap();
+
+		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
+		zk_prover
+			.prove(&witness, &mut rng, &mut prover_transcript)
+			.unwrap();
+
+		let mut verifier_transcript = prover_transcript.into_verifier();
+		zk_verifier
+			.verify(witness.main.inout(), &mut verifier_transcript)
+			.unwrap();
+		verifier_transcript.finalize().unwrap();
+	}
+
+	/// A chip carrying IMUL constraints commits two oracles (trace + logup* pushforward); both must
+	/// be masked and open cleanly under ZK.
+	#[test]
+	fn composite_zk_round_trip_with_imul_chip() {
+		struct MulHint;
+		impl Hint for MulHint {
+			const NAME: &'static str = "mul64";
+			fn shape(&self, _dimensions: &[usize]) -> (usize, usize) {
+				(2, 2)
+			}
+			fn execute(&self, _dimensions: &[usize], inputs: &[Word], outputs: &mut [Word]) {
+				let prod = inputs[0].as_u64() as u128 * inputs[1].as_u64() as u128;
+				outputs[0] = Word((prod >> 64) as u64);
+				outputs[1] = Word(prod as u64);
+			}
+		}
+
+		let chip_builder = CircuitBuilder::new();
+		let a = chip_builder.add_inout();
+		let b = chip_builder.add_inout();
+		let (hi, lo) = chip_builder.imul(a, b);
+		chip_builder.mark_inout(hi);
+		chip_builder.mark_inout(lo);
+		let chip_circuit = chip_builder.build_m4();
+
+		let builder = CircuitBuilder::new();
+		let chip = builder.add_chip(chip_circuit);
+		let xs = [builder.add_inout(), builder.add_inout()];
+		let ys = [builder.add_inout(), builder.add_inout()];
+		for (&x, &y) in iter::zip(&xs, &ys) {
+			let out = builder.call_hint(MulHint, &[], &[x, y]);
+			builder.call_chip(chip, &[x, y, out[0], out[1]]);
+			builder.mark_inout(out[0]);
+			builder.mark_inout(out[1]);
+		}
+		let circuit = builder.build_m4();
+		let cs = circuit.to_constraint_system();
+		assert!(!cs.chips[0].0.cs.imul_constraints.is_empty(), "chip must emit IMUL constraints");
+
+		let witness = circuit
+			.generate_witness(|filler| {
+				filler[xs[0]] = Word(0x1234_5678_9abc_def0);
+				filler[ys[0]] = Word(0x0fed_cba9_8765_4321);
+				filler[xs[1]] = Word(u64::MAX);
+				filler[ys[1]] = Word(0xdead_beef_cafe_babe);
+			})
+			.unwrap();
+		witness.verify(&cs).unwrap();
+
+		let zk_verifier = ZKVerifier::<StdHashSuite>::setup(&cs, LOG_INV_RATE).unwrap();
+		let zk_prover = ZKProver::<P, StdHashSuite>::setup(&zk_verifier).unwrap();
+
+		let mut rng = StdRng::seed_from_u64(0);
+		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
+		zk_prover
+			.prove(&witness, &mut rng, &mut prover_transcript)
+			.unwrap();
+
+		let mut verifier_transcript = prover_transcript.into_verifier();
+		zk_verifier
+			.verify(witness.main.inout(), &mut verifier_transcript)
+			.unwrap();
+		verifier_transcript.finalize().unwrap();
+	}
+
+	/// Flipping a bit in a chip's committed table breaks the chip's constraints while leaving main
+	/// untouched. Under ZK, the prover's replay of the inner verifier catches the unsatisfied
+	/// chip assertion when building the outer Spartan witness.
+	#[test]
+	#[should_panic(expected = "outer witness generation should not fail")]
+	fn a_chip_instance_that_breaks_its_constraints_is_rejected_on_prove() {
+		let (_, cs, mut witness) = crc64_fixture();
+		let zk_verifier = ZKVerifier::<StdHashSuite>::setup(&cs, LOG_INV_RATE).unwrap();
+		let zk_prover = ZKProver::<P, StdHashSuite>::setup(&zk_verifier).unwrap();
+
+		let table = &witness.tables[0];
+		let mut words = table.as_words().to_vec();
+		words[0] = Word(words[0].as_u64() ^ 1);
+		witness.tables[0] =
+			ValueTable::from_hidden_words(table.layout().clone(), table.log_instances(), words);
+
+		let mut rng = StdRng::seed_from_u64(0);
+		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
+		let _ = zk_prover.prove(&witness, &mut rng, &mut prover_transcript);
+	}
+
+	/// A proof whose chip witness satisfies a weaker constraint system (`x ^ y ^ z = 0`) must be
+	/// rejected by a ZK verifier enforcing a different chip constraint of the same shape
+	/// (`x ^ y = 0`). Both systems share the identical outer Spartan wrapper circuit and main chip,
+	/// so outer verification and main's wiring claim pass; only the chip's `WiringEvalClaim`
+	/// discharge in `ZKVerifier::verify` catches the violation.
+	#[test]
+	fn a_chip_constraint_violation_is_rejected_by_zk_verifier() {
+		struct XorHint;
+		impl Hint for XorHint {
+			const NAME: &'static str = "xor64";
+			fn shape(&self, _dimensions: &[usize]) -> (usize, usize) {
+				(2, 1)
+			}
+			fn execute(&self, _dimensions: &[usize], inputs: &[Word], outputs: &mut [Word]) {
+				outputs[0] = inputs[0] ^ inputs[1];
+			}
+		}
+
+		// Gate fusion off so `bxor` lowers to a ZERO constraint with a droppable term.
+		let mut opts = Options::default();
+		opts.enable_gate_fusion = false;
+		let chip_builder = CircuitBuilder::with_opts(opts);
+		let a = chip_builder.add_inout();
+		let b = chip_builder.add_inout();
+		let c = chip_builder.bxor(a, b);
+		chip_builder.mark_inout(c);
+		let chip_circuit = chip_builder.build_m4();
+
+		let builder = CircuitBuilder::new();
+		let chip = builder.add_chip(chip_circuit);
+		let x = builder.add_inout();
+		let y = builder.add_inout();
+		let z = builder.call_hint(XorHint, &[], &[x, y])[0];
+		builder.call_chip(chip, &[x, y, z]);
+		builder.mark_inout(z);
+		let circuit = builder.build_m4();
+
+		let cs_prover = circuit.to_constraint_system();
+		let witness = circuit
+			.generate_witness(|filler| {
+				filler[x] = Word(0x0123_4567_89ab_cdef);
+				filler[y] = Word(0xfedc_ba98_7654_3210);
+			})
+			.unwrap();
+		witness.verify(&cs_prover).unwrap();
+
+		// Mutate chip 0's ZERO constraint (`a ^ b ^ c = 0` -> `a ^ b = 0`): same counts and layout,
+		// so the outer Spartan circuit is identical, but the witness violates chip 0's constraints.
+		let mut cs_verifier = cs_prover.clone();
+		let victim = cs_verifier.chips[0]
+			.0
+			.cs
+			.zero_constraints
+			.iter()
+			.position(|c| c.val().len() > 2)
+			.expect("chip must emit a ZERO constraint with a droppable term");
+		let mut terms = cs_verifier.chips[0].0.cs.zero_constraints[victim]
+			.val()
+			.clone();
+		terms.pop();
+		cs_verifier.chips[0].0.cs.zero_constraints[victim] = ZeroConstraint::new(terms);
+		cs_verifier.validate().unwrap();
+		assert!(witness.verify(&cs_verifier).is_err());
+
+		// Honest prover proves against `cs_prover` (produces a valid outer Spartan proof).
+		let prover_verifier = ZKVerifier::<StdHashSuite>::setup(&cs_prover, LOG_INV_RATE).unwrap();
+		let zk_prover = ZKProver::<P, StdHashSuite>::setup(&prover_verifier).unwrap();
+
+		let mut rng = StdRng::seed_from_u64(0);
+		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
+		zk_prover
+			.prove(&witness, &mut rng, &mut prover_transcript)
+			.unwrap();
+
+		// Verifier for `cs_verifier` must reject the proof on chip 0's wiring claim.
+		let zk_verifier = ZKVerifier::<StdHashSuite>::setup(&cs_verifier, LOG_INV_RATE).unwrap();
+		let mut verifier_transcript = prover_transcript.into_verifier();
+		assert!(
+			zk_verifier
+				.verify(witness.main.inout(), &mut verifier_transcript)
+				.is_err(),
+			"a chip instance violating the verifier's chip constraints must not verify under ZK"
+		);
+	}
+
+	#[test]
+	fn zk_serialization_rejects_wrong_version_and_mismatched_key_count() {
+		let (_, cs, _) = crc64_fixture();
+		let zk_verifier = ZKVerifier::<StdHashSuite>::setup(&cs, LOG_INV_RATE).unwrap();
+		let zk_prover = ZKProver::<P, StdHashSuite>::setup(&zk_verifier).unwrap();
+
+		// Wrong version on ZKVerifier (v1 bytes from the old format).
+		let mut bad_version = Vec::new();
+		1u32.serialize(&mut bad_version).unwrap();
+		assert!(matches!(
+			ZKVerifier::<StdHashSuite>::deserialize(bad_version.as_slice()),
+			Err(SerializationError::InvalidConstruction {
+				name: "ZKVerifier::version",
+			})
+		));
+
+		// Wrong version on ZKProver.
+		assert!(matches!(
+			ZKProver::<P, StdHashSuite>::deserialize(bad_version.as_slice()),
+			Err(SerializationError::InvalidConstruction {
+				name: "ZKProver::version",
+			})
+		));
+
+		// Valid version + ConstraintSystemM4 + log_inv_rate, but only 1 KeyCollection for a system
+		// with 1 chip (needs 2). Must return an error rather than panicking.
+		let mut bad_keys = Vec::new();
+		SERIALIZATION_VERSION.serialize(&mut bad_keys).unwrap();
+		cs.serialize(&mut bad_keys).unwrap();
+		LOG_INV_RATE.serialize(&mut bad_keys).unwrap();
+		vec![zk_prover.inner_iop_prover().main().key_collection()]
+			.serialize(&mut bad_keys)
+			.unwrap();
+		assert!(matches!(
+			ZKProver::<P, StdHashSuite>::deserialize(bad_keys.as_slice()),
+			Err(SerializationError::InvalidConstruction { name: "ZKProver" })
+		));
+	}
 }

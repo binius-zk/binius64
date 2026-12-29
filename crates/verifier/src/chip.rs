@@ -96,12 +96,14 @@ impl ChipIOPVerifier {
 	/// Returns the oracles the prover commits to, grouped into rounds: the trace, plus the IntMul
 	/// logup* pushforward when the circuit has IMUL constraints.
 	///
+	/// `is_zk` is the protocol-level zero-knowledge flag: in a ZK proof witness-dependent oracles
+	/// are masked, in a transparent proof they are not.
+	///
 	/// The schedule is derived by replaying the oracle-receiving sequence against an
 	/// [`OracleSetupChannel`] — which records each `recv_oracle` without doing real verification —
-	/// rather than hand-maintaining the list. M4 commits its oracles without zero-knowledge, so the
-	/// setup channel is constructed with `is_zk = false`.
-	pub fn oracle_schedule(&self) -> OracleSchedule {
-		let mut channel = OracleSetupChannel::new(false);
+	/// rather than hand-maintaining the list.
+	pub fn oracle_schedule(&self, is_zk: bool) -> OracleSchedule {
+		let mut channel = OracleSetupChannel::new(is_zk);
 		// The setup channel performs no real verification — every `recv_*` / `sample` /
 		// `assert_zero` is a no-op — so `verify` cannot fail here; it only records the
 		// `recv_oracle` calls read back below. An error would mean that invariant broke, so
@@ -138,8 +140,8 @@ impl ChipIOPVerifier {
 		Channel: IOPVerifierChannel<B128> + WordIPVerifierChannel<B128>,
 		Channel::Elem: FieldOps<Scalar = B128> + From<B128>,
 	{
-		// Receive the trace commitment.
-		// The witness is committed without zero-knowledge.
+		// Receive the trace commitment. The trace is witness-dependent, so it is masked in a ZK
+		// proof.
 		let trace_oracle = channel.recv_oracle(self.layout.n_witness_elems, true)?;
 
 		// Reduce every instance's constraints to one claim on the committed trace.
@@ -247,7 +249,7 @@ where
 		// when the circuit has IMUL constraints. Derived by replaying the verifier's
 		// oracle-receiving sequence against an `OracleSetupChannel`, so the list can never drift
 		// out of sync with the oracles the checks actually commit.
-		let oracle_schedule = iop_verifier.oracle_schedule();
+		let oracle_schedule = iop_verifier.oracle_schedule(false);
 
 		let merkle_scheme = Scheme::<H>::new();
 

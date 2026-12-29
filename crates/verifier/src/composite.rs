@@ -102,10 +102,11 @@ impl IOPVerifierM4 {
 	/// therefore silently truncate the list, and the FRI parameters derived from it would be sized
 	/// for only part of the system.
 	///
-	/// A composite proof is transparent, so no oracle is masked.
-	pub fn oracle_schedule(&self) -> OracleSchedule {
-		let schedules = iter::once(self.main.oracle_schedule(false))
-			.chain(self.chips.iter().map(ChipIOPVerifier::oracle_schedule))
+	/// `is_zk` is the protocol-level zero-knowledge flag: in a ZK proof witness-dependent oracles
+	/// across main and every chip are masked, in a transparent proof they are not.
+	pub fn oracle_schedule(&self, is_zk: bool) -> OracleSchedule {
+		let schedules = iter::once(self.main.oracle_schedule(is_zk))
+			.chain(self.chips.iter().map(|chip| chip.oracle_schedule(is_zk)))
 			.collect::<Vec<_>>();
 		OracleSchedule::from_rounds(
 			schedules
@@ -190,7 +191,7 @@ where
 		// One channel commits every sub-system's oracles into one codeword, and sizing that
 		// codeword is the compiler's job: it batches the specs over all of them. So nothing here
 		// needs to know which sub-system commits the longest oracle.
-		let oracle_schedule = iop_verifier.oracle_schedule();
+		let oracle_schedule = iop_verifier.oracle_schedule(false);
 
 		// The query count is fixed by the rate and the soundness target.
 		let n_test_queries = calculate_n_test_queries(SECURITY_BITS, log_inv_rate);
@@ -338,9 +339,27 @@ mod tests {
 			+ iop_verifier
 				.chips()
 				.iter()
-				.map(|chip| chip.oracle_schedule().specs().len())
+				.map(|chip| chip.oracle_schedule(false).specs().len())
 				.sum::<usize>();
-		assert_eq!(iop_verifier.oracle_schedule().specs().len(), expected);
+		assert_eq!(iop_verifier.oracle_schedule(false).specs().len(), expected);
+	}
+
+	#[test]
+	fn oracle_schedule_passes_is_zk_to_every_sub_system() {
+		let cs = composite_system(4);
+		let iop_verifier = IOPVerifierM4::new(&cs);
+
+		let transparent = iop_verifier.oracle_schedule(false);
+		assert!(!transparent.specs().is_empty());
+		assert!(transparent.specs().iter().all(|spec| !spec.is_zk));
+
+		let zk = iop_verifier.oracle_schedule(true);
+		assert_eq!(zk.specs().len(), transparent.specs().len());
+		assert!(zk.specs().iter().all(|spec| spec.is_zk));
+
+		let chip_zk = iop_verifier.chips()[0].oracle_schedule(true);
+		assert!(!chip_zk.specs().is_empty());
+		assert!(chip_zk.specs().iter().all(|spec| spec.is_zk));
 	}
 
 	#[test]
@@ -351,7 +370,7 @@ mod tests {
 
 		// The codeword encodes every oracle, so it is at least the encoding of the longest one. A
 		// setup that had handed the compiler one sub-system's specs would fall short of this.
-		let schedule = verifier.iop_verifier().oracle_schedule();
+		let schedule = verifier.iop_verifier().oracle_schedule(false);
 		let log_max_msg_len = schedule
 			.specs()
 			.iter()
@@ -368,8 +387,10 @@ mod tests {
 			.oracle_schedule(false)
 			.specs()[0]
 			.log_msg_len();
-		let chip_msg_len =
-			verifier.iop_verifier().chips()[0].oracle_schedule().specs()[0].log_msg_len();
+		let chip_msg_len = verifier.iop_verifier().chips()[0]
+			.oracle_schedule(false)
+			.specs()[0]
+			.log_msg_len();
 		assert_ne!(main_msg_len, chip_msg_len);
 	}
 

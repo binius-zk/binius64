@@ -15,11 +15,12 @@ use binius_core::{
 	constraint_system::{
 		AndConstraint, BmulConstraint, ConstraintSystem, ImulConstraint, InoutSegment,
 		ValueSegment, ValueVec,
+		m4::{ConstraintSystemM4, WitnessM4},
 	},
 	word::Word,
 };
 use binius_field::{Field, Ghash128b, Random, arch::OptimalPackedB128};
-use binius_frontend::{CircuitBuilder, Options, Wire};
+use binius_frontend::{CircuitBuilder, CircuitM4, Options, Wire};
 use binius_hash::StdHashSuite;
 use binius_prover::{Prover, zk_config::ZKProver};
 use binius_transcript::ProverTranscript;
@@ -44,7 +45,7 @@ fn prove_verify(cs: ConstraintSystem, witness: &ValueVec) {
 	verifier_transcript.finalize().unwrap();
 }
 
-fn prove_verify_zk(cs: ConstraintSystem, witness: &ValueVec) {
+fn prove_verify_zk(cs: &ConstraintSystemM4, witness: &WitnessM4) {
 	const LOG_INV_RATE: usize = 1;
 
 	let zk_verifier = ZKVerifier::<StdHashSuite>::setup(cs, LOG_INV_RATE).unwrap();
@@ -59,19 +60,19 @@ fn prove_verify_zk(cs: ConstraintSystem, witness: &ValueVec) {
 
 	let mut verifier_transcript = prover_transcript.into_verifier();
 	zk_verifier
-		.verify(witness.inout(), &mut verifier_transcript)
+		.verify(witness.main.inout(), &mut verifier_transcript)
 		.unwrap();
 	verifier_transcript.finalize().unwrap();
 }
 
-fn prove_verify_zk_serialized(cs: ConstraintSystem, witness: &ValueVec) {
+fn prove_verify_zk_serialized(cs: &ConstraintSystemM4, witness: &WitnessM4) {
 	const LOG_INV_RATE: usize = 1;
 
 	let zk_verifier = ZKVerifier::<StdHashSuite>::setup(cs, LOG_INV_RATE).unwrap();
 	let zk_prover = ZKProver::<OptimalPackedB128, StdHashSuite>::setup(&zk_verifier).unwrap();
 
 	// Round-trip both through serialization, mimicking save-to-disk / reload-in-a-fresh-process.
-	// The reloaded prover (which reuses the deserialized KeyCollection and recomputes the cheaper
+	// The reloaded prover (which reuses the deserialized KeyCollections and recomputes the cheaper
 	// derived state) must produce a proof the reloaded verifier accepts.
 	let mut prover_bytes = Vec::new();
 	zk_prover.serialize(&mut prover_bytes).unwrap();
@@ -90,12 +91,12 @@ fn prove_verify_zk_serialized(cs: ConstraintSystem, witness: &ValueVec) {
 
 	let mut verifier_transcript = prover_transcript.into_verifier();
 	zk_verifier
-		.verify(witness.inout(), &mut verifier_transcript)
+		.verify(witness.main.inout(), &mut verifier_transcript)
 		.unwrap();
 	verifier_transcript.finalize().unwrap();
 }
 
-fn sha256_preimage_circuit() -> (ConstraintSystem, ValueVec) {
+fn sha256_preimage_circuit() -> (ConstraintSystemM4, WitnessM4) {
 	// Use the test-vector for SHA256 single block message: "abc".
 	let mut preimage: [u8; 64] = [0; 64];
 	preimage[0..3].copy_from_slice(b"abc");
@@ -120,30 +121,31 @@ fn sha256_preimage_circuit() -> (ConstraintSystem, ValueVec) {
 		circuit.assert_eq("eq", circuit.band(*actual_x, mask32), expected_x);
 	}
 
-	let circuit = circuit.build();
-	let mut w = circuit.new_witness_filler();
+	let circuit = CircuitM4::from(circuit.build());
+	let witness = circuit
+		.generate_witness(|w| {
+			// Populate the input message for the compression function.
+			populate_message_block(w, &input, preimage);
 
-	// Populate the input message for the compression function.
-	populate_message_block(&mut w, &input, preimage);
+			for (i, &output) in output.iter().enumerate() {
+				w[output] = Word(expected_state[i] as u64);
+			}
+		})
+		.unwrap();
 
-	for (i, &output) in output.iter().enumerate() {
-		w[output] = Word(expected_state[i] as u64);
-	}
-	circuit.populate_wire_witness(&mut w).unwrap();
-
-	(circuit.constraint_system().clone(), w.into_value_vec())
+	(circuit.to_constraint_system(), witness)
 }
 
 #[test]
 fn test_prove_verify_sha256_preimage() {
 	let (cs, witness) = sha256_preimage_circuit();
-	prove_verify(cs, &witness);
+	prove_verify(cs.main.cs, &witness.main);
 }
 
 /// Builds a circuit that computes the 7th power of an input GHASH-field element `x` using four
 /// `bmul` gates, and constrains the result to a public output element. This exercises the BinMul
 /// reduction end-to-end in both the IOP prover and verifier.
-fn binmul_seventh_power_circuit() -> (ConstraintSystem, ValueVec) {
+fn binmul_seventh_power_circuit() -> (ConstraintSystemM4, WitnessM4) {
 	let circuit = CircuitBuilder::new();
 	// Input element x = (x_lo, x_hi), a private witness carried by a (lo, hi) word pair.
 	let x_lo = circuit.add_witness();
@@ -161,24 +163,25 @@ fn binmul_seventh_power_circuit() -> (ConstraintSystem, ValueVec) {
 	circuit.assert_eq("x7_lo", x7_lo, y_lo);
 	circuit.assert_eq("x7_hi", x7_hi, y_hi);
 
-	let circuit = circuit.build();
-	let mut w = circuit.new_witness_filler();
+	let circuit = CircuitM4::from(circuit.build());
+	let witness = circuit
+		.generate_witness(|w| {
+			// A random input element and its 7th power, computed independently via GHASH-field
+			// arithmetic.
+			let mut rng = StdRng::seed_from_u64(0);
+			let x = Ghash128b::random(&mut rng);
+			let x7 = x.pow([7u64]);
 
-	// A random input element and its 7th power, computed independently via GHASH-field arithmetic.
-	let mut rng = StdRng::seed_from_u64(0);
-	let x = Ghash128b::random(&mut rng);
-	let x7 = x.pow([7u64]);
+			let x_val = u128::from(x);
+			let y_val = u128::from(x7);
+			w[x_lo] = Word(x_val as u64);
+			w[x_hi] = Word((x_val >> 64) as u64);
+			w[y_lo] = Word(y_val as u64);
+			w[y_hi] = Word((y_val >> 64) as u64);
+		})
+		.unwrap();
 
-	let x_val = u128::from(x);
-	let y_val = u128::from(x7);
-	w[x_lo] = Word(x_val as u64);
-	w[x_hi] = Word((x_val >> 64) as u64);
-	w[y_lo] = Word(y_val as u64);
-	w[y_hi] = Word((y_val >> 64) as u64);
-
-	circuit.populate_wire_witness(&mut w).unwrap();
-
-	(circuit.constraint_system().clone(), w.into_value_vec())
+	(circuit.to_constraint_system(), witness)
 }
 
 /// The 7th-power circuit uses BMUL constraints, exercising the BinMul reduction that the SHA-256
@@ -186,9 +189,9 @@ fn binmul_seventh_power_circuit() -> (ConstraintSystem, ValueVec) {
 #[test]
 fn test_prove_verify_binmul_seventh_power() {
 	let (cs, witness) = binmul_seventh_power_circuit();
-	assert!(cs.n_bmul_constraints() > 0, "circuit should have BMUL constraints");
-	prove_verify(cs.clone(), &witness);
-	prove_verify_zk(cs, &witness);
+	assert!(cs.main.cs.n_bmul_constraints() > 0, "circuit should have BMUL constraints");
+	prove_verify(cs.main.cs.clone(), &witness.main);
+	prove_verify_zk(&cs, &witness);
 }
 
 /// Builds a circuit whose AND, IMUL and BMUL constraint counts are all non-powers of two, so every
@@ -197,7 +200,7 @@ fn test_prove_verify_binmul_seventh_power() {
 /// Each `band` gate contributes one AND constraint, each `imul` gate one IMUL constraint, and each
 /// `bmul` gate one BMUL constraint. The caller asserts the counts are not powers of two rather
 /// than relying on that silently, since the frontend decides how a gate lowers.
-fn non_power_of_two_constraint_circuit() -> (ConstraintSystem, ValueVec) {
+fn non_power_of_two_constraint_circuit() -> (ConstraintSystemM4, WitnessM4) {
 	const N_AND_GATES: usize = 3;
 	const N_IMUL_GATES: usize = 3;
 	const N_BMUL_GATES: usize = 3;
@@ -242,37 +245,37 @@ fn non_power_of_two_constraint_circuit() -> (ConstraintSystem, ValueVec) {
 		})
 		.collect::<Vec<_>>();
 
-	let circuit = circuit.build();
-	let mut w = circuit.new_witness_filler();
+	let circuit = CircuitM4::from(circuit.build());
+	let witness = circuit
+		.generate_witness(|w| {
+			for (i, &(x, y, z)) in and_wires.iter().enumerate() {
+				let x_val =
+					Word(0x0123_4567_89AB_CDEF ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+				let y_val =
+					Word(0xFEDC_BA98_7654_3210 ^ (i as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F));
+				w[x] = x_val;
+				w[y] = y_val;
+				w[z] = x_val & y_val;
+			}
 
-	for (i, &(x, y, z)) in and_wires.iter().enumerate() {
-		let x_val = Word(0x0123_4567_89AB_CDEF ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-		let y_val = Word(0xFEDC_BA98_7654_3210 ^ (i as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F));
-		w[x] = x_val;
-		w[y] = y_val;
-		w[z] = x_val & y_val;
-	}
+			for (i, &(a, b)) in imul_wires.iter().enumerate() {
+				w[a] = Word(0xDEAD_BEEF_CAFE_BABE ^ (i as u64).wrapping_mul(0x1234_5678_9ABC_DEF0));
+				w[b] = Word(0x0F0F_0F0F_0F0F_0F0F ^ (i as u64).wrapping_mul(0xA5A5_A5A5_A5A5_A5A5));
+			}
 
-	for (i, &(a, b)) in imul_wires.iter().enumerate() {
-		w[a] = Word(0xDEAD_BEEF_CAFE_BABE ^ (i as u64).wrapping_mul(0x1234_5678_9ABC_DEF0));
-		w[b] = Word(0x0F0F_0F0F_0F0F_0F0F ^ (i as u64).wrapping_mul(0xA5A5_A5A5_A5A5_A5A5));
-	}
+			let mut rng = StdRng::seed_from_u64(0);
+			for &[a_lo, a_hi, b_lo, b_hi] in &bmul_wires {
+				let a = u128::from(Ghash128b::random(&mut rng));
+				let b = u128::from(Ghash128b::random(&mut rng));
+				w[a_lo] = Word(a as u64);
+				w[a_hi] = Word((a >> 64) as u64);
+				w[b_lo] = Word(b as u64);
+				w[b_hi] = Word((b >> 64) as u64);
+			}
+		})
+		.unwrap();
 
-	let mut rng = StdRng::seed_from_u64(0);
-	for &[a_lo, a_hi, b_lo, b_hi] in &bmul_wires {
-		let a = u128::from(Ghash128b::random(&mut rng));
-		let b = u128::from(Ghash128b::random(&mut rng));
-		w[a_lo] = Word(a as u64);
-		w[a_hi] = Word((a >> 64) as u64);
-		w[b_lo] = Word(b as u64);
-		w[b_hi] = Word((b >> 64) as u64);
-	}
-
-	// The gates derive the AND, product and GHASH-product outputs, so the filled witness satisfies
-	// every constraint.
-	circuit.populate_wire_witness(&mut w).unwrap();
-
-	(circuit.constraint_system().clone(), w.into_value_vec())
+	(circuit.to_constraint_system(), witness)
 }
 
 /// A circuit whose AND, IMUL and BMUL constraint counts are all non-powers of two proves and
@@ -284,9 +287,9 @@ fn non_power_of_two_constraint_circuit() -> (ConstraintSystem, ValueVec) {
 fn test_prove_verify_non_power_of_two_constraint_counts() {
 	let (cs, witness) = non_power_of_two_constraint_circuit();
 	for (name, n_constraints) in [
-		("AND", cs.n_and_constraints()),
-		("IMUL", cs.n_imul_constraints()),
-		("BMUL", cs.n_bmul_constraints()),
+		("AND", cs.main.cs.n_and_constraints()),
+		("IMUL", cs.main.cs.n_imul_constraints()),
+		("BMUL", cs.main.cs.n_bmul_constraints()),
 	] {
 		assert!(
 			n_constraints > 0 && !n_constraints.is_power_of_two(),
@@ -294,8 +297,8 @@ fn test_prove_verify_non_power_of_two_constraint_counts() {
 			 of two for this test to exercise padding"
 		);
 	}
-	prove_verify(cs.clone(), &witness);
-	prove_verify_zk(cs, &witness);
+	prove_verify(cs.main.cs.clone(), &witness.main);
+	prove_verify_zk(&cs, &witness);
 }
 
 /// Dropping the operand columns' padding rows moves nothing on the wire.
@@ -308,6 +311,7 @@ fn test_prove_verify_non_power_of_two_constraint_counts() {
 #[test]
 fn test_padded_constraint_lists_produce_an_identical_proof() {
 	let (cs, witness) = non_power_of_two_constraint_circuit();
+	let cs = cs.main.cs;
 
 	let mut padded_cs = cs.clone();
 	padded_cs
@@ -321,7 +325,7 @@ fn test_padded_constraint_lists_produce_an_identical_proof() {
 		.resize(cs.n_bmul_constraints().next_power_of_two(), BmulConstraint::default());
 	padded_cs.validate().unwrap();
 
-	assert_eq!(prove_to_bytes(cs, &witness), prove_to_bytes(padded_cs, &witness));
+	assert_eq!(prove_to_bytes(cs, &witness.main), prove_to_bytes(padded_cs, &witness.main));
 }
 
 /// Proves `witness` against `cs` and returns the proof bytes.
@@ -343,9 +347,13 @@ fn prove_to_bytes(cs: ConstraintSystem, witness: &ValueVec) -> Vec<u8> {
 #[test]
 fn test_prove_verify_zero_imul_constraints() {
 	let (cs, witness) = sha256_preimage_circuit();
-	assert_eq!(cs.n_imul_constraints(), 0, "SHA-256 circuit should have no IMUL constraints");
-	prove_verify(cs.clone(), &witness);
-	prove_verify_zk(cs, &witness);
+	assert_eq!(
+		cs.main.cs.n_imul_constraints(),
+		0,
+		"SHA-256 circuit should have no IMUL constraints"
+	);
+	prove_verify(cs.main.cs.clone(), &witness.main);
+	prove_verify_zk(&cs, &witness);
 }
 
 /// Builds a circuit whose linear constraints lower to ZERO constraints: `n_xor` from `bxor` gates,
@@ -359,7 +367,7 @@ fn zero_constraint_circuit(
 	n_xor: usize,
 	n_rotr: usize,
 	n_and: usize,
-) -> (ConstraintSystem, ValueVec) {
+) -> (ConstraintSystemM4, WitnessM4) {
 	let mut opts = Options::default();
 	opts.enable_gate_fusion = false;
 	opts.enable_common_subexpression_elimination = false;
@@ -389,23 +397,26 @@ fn zero_constraint_circuit(
 		builder.force_commit(and_out);
 	}
 
-	let circuit = builder.build();
-	let mut w = circuit.new_witness_filler();
-	w[a] = Word(0x0123_4567_89AB_CDEF);
-	w[b] = Word(0xFEDC_BA98_7654_3210);
-	circuit.populate_wire_witness(&mut w).unwrap();
+	let circuit = CircuitM4::from(builder.build());
+	let witness = circuit
+		.generate_witness(|w| {
+			w[a] = Word(0x0123_4567_89AB_CDEF);
+			w[b] = Word(0xFEDC_BA98_7654_3210);
+		})
+		.unwrap();
 
-	let cs = circuit.constraint_system().clone();
-	assert_eq!(cs.n_zero_constraints(), n_xor + n_rotr);
-	assert_eq!(cs.n_and_constraints(), n_and);
+	let cs = circuit.to_constraint_system();
+	assert_eq!(cs.main.cs.n_zero_constraints(), n_xor + n_rotr);
+	assert_eq!(cs.main.cs.n_and_constraints(), n_and);
 	assert!(
-		cs.zero_constraints
+		cs.main
+			.cs
+			.zero_constraints
 			.iter()
 			.any(|c| c.val().iter().any(|svi| !svi.is_unshifted())),
 		"the fixture must emit a ZERO constraint with a shifted operand"
 	);
-	let witness = w.into_value_vec();
-	cs.verify(&witness).unwrap();
+	witness.verify(&cs).unwrap();
 	(cs, witness)
 }
 
@@ -418,10 +429,10 @@ fn zero_constraint_circuit(
 #[test]
 fn test_prove_verify_zero_constraints() {
 	let (cs, witness) = zero_constraint_circuit(3, 2, 3);
-	assert_eq!(cs.log_zero_constraints(), Some(3));
-	assert_eq!(cs.log_and_constraints(), Some(2));
-	prove_verify(cs.clone(), &witness);
-	prove_verify_zk(cs, &witness);
+	assert_eq!(cs.main.cs.log_zero_constraints(), Some(3));
+	assert_eq!(cs.main.cs.log_and_constraints(), Some(2));
+	prove_verify(cs.main.cs.clone(), &witness.main);
+	prove_verify_zk(&cs, &witness);
 }
 
 /// The ZERO set smaller than the AND set, so the reduction's constraint point is a strict prefix
@@ -429,9 +440,9 @@ fn test_prove_verify_zero_constraints() {
 #[test]
 fn test_prove_verify_fewer_zero_than_and_constraints() {
 	let (cs, witness) = zero_constraint_circuit(1, 1, 5);
-	assert_eq!(cs.log_zero_constraints(), Some(1));
-	assert_eq!(cs.log_and_constraints(), Some(3));
-	prove_verify(cs, &witness);
+	assert_eq!(cs.main.cs.log_zero_constraints(), Some(1));
+	assert_eq!(cs.main.cs.log_and_constraints(), Some(3));
+	prove_verify(cs.main.cs, &witness.main);
 }
 
 /// Builds a circuit whose public segment is wider than its hidden one: `n_inout` input/output
@@ -441,7 +452,7 @@ fn test_prove_verify_fewer_zero_than_and_constraints() {
 /// and commits nothing further, so the hidden segment stays at three words however many inout
 /// values the circuit declares. The optimization passes are off so that the repeated assertions
 /// survive as distinct constraints.
-fn public_heavy_circuit(n_inout: usize) -> (ConstraintSystem, ValueVec) {
+fn public_heavy_circuit(n_inout: usize) -> (ConstraintSystemM4, WitnessM4) {
 	let mut opts = Options::default();
 	opts.enable_gate_fusion = false;
 	opts.enable_common_subexpression_elimination = false;
@@ -459,19 +470,20 @@ fn public_heavy_circuit(n_inout: usize) -> (ConstraintSystem, ValueVec) {
 		builder.assert_eq("inout_is_and_output", wire, and_out);
 	}
 
-	let circuit = builder.build();
-	let mut w = circuit.new_witness_filler();
-	let (a_val, b_val) = (Word(0x0123_4567_89AB_CDEF), Word(0xFEDC_BA98_7654_3210));
-	w[a] = a_val;
-	w[b] = b_val;
-	for &wire in &inout {
-		w[wire] = a_val & b_val;
-	}
-	circuit.populate_wire_witness(&mut w).unwrap();
+	let circuit = CircuitM4::from(builder.build());
+	let witness = circuit
+		.generate_witness(|w| {
+			let (a_val, b_val) = (Word(0x0123_4567_89AB_CDEF), Word(0xFEDC_BA98_7654_3210));
+			w[a] = a_val;
+			w[b] = b_val;
+			for &wire in &inout {
+				w[wire] = a_val & b_val;
+			}
+		})
+		.unwrap();
 
-	let cs = circuit.constraint_system().clone();
-	let witness = w.into_value_vec();
-	cs.verify(&witness).unwrap();
+	let cs = circuit.to_constraint_system();
+	witness.verify(&cs).unwrap();
 	(cs, witness)
 }
 
@@ -486,18 +498,19 @@ fn public_heavy_circuit(n_inout: usize) -> (ConstraintSystem, ValueVec) {
 fn test_prove_verify_public_wider_than_hidden() {
 	let (cs, witness) = public_heavy_circuit(300);
 	assert!(
-		cs.log_public_words(InoutSegment::Public) > cs.log_witness_words(InoutSegment::Public),
+		cs.main.cs.log_public_words(InoutSegment::Public)
+			> cs.main.cs.log_witness_words(InoutSegment::Public),
 		"public segment ({} words) must be wider than the hidden one ({} words) for this test to \
 		 exercise the extra word-index challenges",
-		cs.n_public_words(InoutSegment::Public),
-		cs.n_hidden_words(InoutSegment::Public),
+		cs.main.cs.n_public_words(InoutSegment::Public),
+		cs.main.cs.n_hidden_words(InoutSegment::Public),
 	);
 	assert_eq!(
-		cs.log_segment_words(InoutSegment::Public),
-		cs.log_public_words(InoutSegment::Public)
+		cs.main.cs.log_segment_words(InoutSegment::Public),
+		cs.main.cs.log_public_words(InoutSegment::Public)
 	);
-	prove_verify(cs.clone(), &witness);
-	prove_verify_zk(cs, &witness);
+	prove_verify(cs.main.cs.clone(), &witness.main);
+	prove_verify_zk(&cs, &witness);
 }
 
 /// A witness violating one ZERO constraint is rejected. The prover has nothing to send for the
@@ -508,6 +521,8 @@ fn test_prove_verify_rejects_violated_zero_constraint() {
 	const LOG_INV_RATE: usize = 1;
 
 	let (cs, witness) = zero_constraint_circuit(3, 2, 3);
+	let cs = cs.main.cs;
+	let witness = witness.main;
 
 	// Corrupt a word that only the ZERO constraints read, so a ZERO constraint is the only thing
 	// standing between this witness and a valid proof.
@@ -556,13 +571,13 @@ fn test_prove_verify_rejects_violated_zero_constraint() {
 #[test]
 fn test_zk_prove_verify_sha256_preimage() {
 	let (cs, witness) = sha256_preimage_circuit();
-	prove_verify_zk(cs, &witness);
+	prove_verify_zk(&cs, &witness);
 }
 
 #[test]
 fn test_zk_prove_verify_serialized() {
 	let (cs, witness) = sha256_preimage_circuit();
-	prove_verify_zk_serialized(cs, &witness);
+	prove_verify_zk_serialized(&cs, &witness);
 }
 
 /// Produces a ZK signature-of-knowledge proof over `sign_message`, then verifies it against
@@ -570,8 +585,8 @@ fn test_zk_prove_verify_serialized() {
 ///
 /// Signatures of knowledge are only supported by the ZK prover/verifier.
 fn sign_verify(
-	cs: ConstraintSystem,
-	witness: &ValueVec,
+	cs: &ConstraintSystemM4,
+	witness: &WitnessM4,
 	sign_message: Option<&[u8]>,
 	verify_message: Option<&[u8]>,
 ) -> bool {
@@ -594,10 +609,10 @@ fn sign_verify(
 	let mut verifier_transcript = prover_transcript.into_verifier();
 	let verify_ok = match verify_message {
 		Some(message) => zk_verifier
-			.verify_sig(witness.inout(), message, &mut verifier_transcript)
+			.verify_sig(witness.main.inout(), message, &mut verifier_transcript)
 			.is_ok(),
 		None => zk_verifier
-			.verify(witness.inout(), &mut verifier_transcript)
+			.verify(witness.main.inout(), &mut verifier_transcript)
 			.is_ok(),
 	};
 	verify_ok && verifier_transcript.finalize().is_ok()
@@ -607,35 +622,35 @@ fn sign_verify(
 fn test_signature_of_knowledge_roundtrip() {
 	let (cs, witness) = sha256_preimage_circuit();
 	// Signing and verifying with the same message succeeds.
-	assert!(sign_verify(cs, &witness, Some(b"hello world"), Some(b"hello world")));
+	assert!(sign_verify(&cs, &witness, Some(b"hello world"), Some(b"hello world")));
 }
 
 #[test]
 fn test_signature_of_knowledge_wrong_message_fails() {
 	let (cs, witness) = sha256_preimage_circuit();
 	// A proof signed over one message must not verify against a different message.
-	assert!(!sign_verify(cs, &witness, Some(b"hello world"), Some(b"goodbye world")));
+	assert!(!sign_verify(&cs, &witness, Some(b"hello world"), Some(b"goodbye world")));
 }
 
 #[test]
 fn test_signature_of_knowledge_missing_message_fails() {
 	let (cs, witness) = sha256_preimage_circuit();
 	// A signature of knowledge must not verify as a plain proof of knowledge (no message).
-	assert!(!sign_verify(cs, &witness, Some(b"hello world"), None));
+	assert!(!sign_verify(&cs, &witness, Some(b"hello world"), None));
 }
 
 #[test]
 fn test_plain_proof_rejects_message() {
 	let (cs, witness) = sha256_preimage_circuit();
 	// A plain proof of knowledge must not verify when a message is supplied.
-	assert!(!sign_verify(cs, &witness, None, Some(b"hello world")));
+	assert!(!sign_verify(&cs, &witness, None, Some(b"hello world")));
 }
 
 /// An aggregate XMSS verification, with `n_pad` extra public words pinned to zero.
 ///
 /// The padding is inert: every padded word is a constant-zero assertion, and nothing else about
 /// the circuit depends on `n_pad`. It exists only to move the public segment's width.
-fn xmss_aggregate_circuit(num_signers: usize, n_pad: usize) -> (ConstraintSystem, ValueVec) {
+fn xmss_aggregate_circuit(num_signers: usize, n_pad: usize) -> (ConstraintSystemM4, WitnessM4) {
 	const EPOCH: u32 = 42;
 
 	let mut rng = StdRng::seed_from_u64(1);
@@ -655,17 +670,18 @@ fn xmss_aggregate_circuit(num_signers: usize, n_pad: usize) -> (ConstraintSystem
 		builder.assert_eq("pad_is_zero", wire, zero);
 	}
 
-	let circuit = builder.build();
-	let mut w = circuit.new_witness_filler();
-	wires.populate(&mut w, &message, EPOCH, &signatures);
-	for &wire in &pad {
-		w[wire] = Word::ZERO;
-	}
-	circuit.populate_wire_witness(&mut w).unwrap();
+	let circuit = CircuitM4::from(builder.build());
+	let witness = circuit
+		.generate_witness(|w| {
+			wires.populate(w, &message, EPOCH, &signatures);
+			for &wire in &pad {
+				w[wire] = Word::ZERO;
+			}
+		})
+		.unwrap();
 
-	let cs = circuit.constraint_system().clone();
-	let witness = w.into_value_vec();
-	cs.verify(&witness).unwrap();
+	let cs = circuit.to_constraint_system();
+	witness.verify(&cs).unwrap();
 	(cs, witness)
 }
 
@@ -678,7 +694,7 @@ fn xmss_aggregate_circuit(num_signers: usize, n_pad: usize) -> (ConstraintSystem
 /// measured base.
 fn pad_for_public_words(num_signers: usize, n_public: usize) -> usize {
 	let (cs, _) = xmss_aggregate_circuit(num_signers, 1);
-	let base = cs.n_public_words(InoutSegment::Public) - 1;
+	let base = cs.main.cs.n_public_words(InoutSegment::Public) - 1;
 	n_public - base
 }
 
@@ -686,9 +702,9 @@ fn pad_for_public_words(num_signers: usize, n_public: usize) -> usize {
 #[test]
 fn test_zk_prove_verify_aggregate_public_segment_at_power_of_two() {
 	let (cs, witness) = xmss_aggregate_circuit(1, pad_for_public_words(1, 512));
-	assert_eq!(cs.n_public_words(InoutSegment::Public), 512);
-	prove_verify(cs.clone(), &witness);
-	prove_verify_zk(cs, &witness);
+	assert_eq!(cs.main.cs.n_public_words(InoutSegment::Public), 512);
+	prove_verify(cs.main.cs.clone(), &witness.main);
+	prove_verify_zk(&cs, &witness);
 }
 
 /// One public word past the power of two proves and verifies too.
@@ -700,7 +716,7 @@ fn test_zk_prove_verify_aggregate_public_segment_at_power_of_two() {
 #[test]
 fn test_zk_prove_verify_aggregate_public_segment_over_power_of_two() {
 	let (cs, witness) = xmss_aggregate_circuit(1, pad_for_public_words(1, 513));
-	assert_eq!(cs.n_public_words(InoutSegment::Public), 513);
-	prove_verify(cs.clone(), &witness);
-	prove_verify_zk(cs, &witness);
+	assert_eq!(cs.main.cs.n_public_words(InoutSegment::Public), 513);
+	prove_verify(cs.main.cs.clone(), &witness.main);
+	prove_verify_zk(&cs, &witness);
 }

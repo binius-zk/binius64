@@ -5,6 +5,7 @@ This directory contains binary reference files used for testing serialization fo
 ## Files
 
 - `constraint_system_v10.bin`: Reference binary serialization of a `ConstraintSystem` using serialization version 10.
+- `constraint_system_m4_v1.bin`: Reference binary serialization of a `ConstraintSystemM4` using serialization version 1.
 - `values_data_v1.bin`: Reference binary serialization of a `ValuesData` using serialization version 1.
 - `proof_v1.bin`: Reference binary serialization of a `Proof` using serialization version 1.
 
@@ -30,6 +31,16 @@ If you make intentional breaking changes to the serialization format:
    ```
 3. Rename the new file to include the new version number
 4. Update test paths to reference the new file
+5. Also regenerate `constraint_system_m4_v*.bin` (below), since `ConstraintSystemM4` embeds `ConstraintSystem`
+
+### For ConstraintSystemM4
+Regenerate when either `ConstraintSystemM4::SERIALIZATION_VERSION` or `ConstraintSystem::SERIALIZATION_VERSION` changes:
+1. Increment `ConstraintSystemM4::SERIALIZATION_VERSION` (if the M4 wrapper format changed)
+2. Run the ignored test to regenerate the reference file:
+   ```bash
+   cargo test -p binius-core -- --ignored create_constraint_system_m4_reference_binary
+   ```
+3. Rename the new file if the M4 version changed, and update test paths to reference it
 
 ### For ValuesData
 1. Increment `ValuesData::SERIALIZATION_VERSION`
@@ -64,6 +75,11 @@ first — the sequence the reduction applies in order.
 5. **AND constraints**: Vector of `AndConstraint` structures
 6. **IMUL constraints**: Vector of `ImulConstraint` structures
 7. **BMUL constraints**: Vector of `BmulConstraint` structures
+
+### ConstraintSystemM4 Format
+1. **Version header** (4 bytes): `u32` serialization version
+2. **Main embedded constraint system**: a `ConstraintSystem` followed by its `Vec<ChipCall>` (each carrying `chip_id`, `first_instance`, and `Vec<Operand>`)
+3. **Chips**: `Vec<(EmbeddedConstraintSystem, usize)>`, each chip paired with its active-instance count
 
 ### ValuesData Format
 1. **Version header** (4 bytes): `u32` serialization version
