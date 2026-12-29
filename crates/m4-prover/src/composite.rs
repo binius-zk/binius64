@@ -14,12 +14,11 @@ use binius_field::PackedField;
 use binius_hash_prover::ParallelHashSuite;
 use binius_iop_prover::{basefold::compiler::BaseFoldProverCompiler, channel::IOPProverChannel};
 use binius_ip_prover::channel::WordIPProverChannel;
-use binius_m4_verifier::{IOPVerifierM4, VerifierM4};
 use binius_math::ntt::{NeighborsLastMultiThread, domain_context::GaoMateerPreExpanded};
 use binius_prover::{Error, protocols::shift::KeyCollection};
 use binius_transcript::{ProverTranscript, fiat_shamir::Challenger};
 use binius_utils::SerializeBytes;
-use binius_verifier::config::B128;
+use binius_verifier::{IOPVerifierM4, VerifierM4, config::B128};
 use digest::Output;
 
 use crate::prove::{IOPProver, ProverNtt};
@@ -80,7 +79,7 @@ impl IOPProverM4 {
 	/// Proves that a witness satisfies the composite system, using an IOP channel.
 	///
 	/// The sub-proofs run on one channel in the order
-	/// [`IOPVerifierM4::verify`](binius_m4_verifier::IOPVerifierM4::verify) reads them — the main
+	/// [`IOPVerifierM4::verify`](binius_verifier::IOPVerifierM4::verify) reads them — the main
 	/// chip, then the chips in ID order. One channel is one Fiat-Shamir transcript, so the two
 	/// orders must agree exactly.
 	///

@@ -26,6 +26,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+binius-frontend = { path = "../frontend" }
 binius-math = { path = "../math", features = ["test-utils"] }
 rand.workspace = true
 itertools.workspace = true

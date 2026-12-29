@@ -17,6 +17,8 @@
 //! - [`Verifier`] - Main verification interface; call [`Verifier::setup`] with a constraint system,
 //!   then [`Verifier::verify`] with a proof and public inputs
 //! - [`IOPVerifier`] - Core IOP verification logic, independent of the compilation strategy
+//! - [`ChipVerifier`] - Verifies a batch of instances of one circuit
+//! - [`VerifierM4`] - Verifies a composite system: a main chip and the chips it calls
 //! - [`Error`] - Error type returned when proof verification fails
 //!
 //! # Design philosophy
@@ -33,6 +35,9 @@
 
 #![warn(rustdoc::missing_crate_level_docs)]
 
+mod chip;
+mod commit;
+mod composite;
 pub mod config;
 mod error;
 pub mod protocols;
@@ -45,5 +50,8 @@ pub mod zk_config;
 pub use binius_hash as hash;
 pub use binius_iop::{fri, merkle_tree};
 pub use binius_transcript as transcript;
+pub use chip::{ChipIOPVerifier, ChipVerifier};
+pub use commit::BatchCommitLayout;
+pub use composite::{IOPVerifierM4, VerifierM4};
 pub use error::*;
 pub use verify::*;

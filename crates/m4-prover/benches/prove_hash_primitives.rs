@@ -27,10 +27,9 @@ use binius_m4_prover::{
 		Blake3Circuit, KeccakCircuit, Secp256k1AddIncompleteCircuit, Sha256Circuit, TestCircuit,
 	},
 };
-use binius_m4_verifier::Verifier;
 use binius_prover::OptimalPackedB128;
 use binius_transcript::ProverTranscript;
-use binius_verifier::config::StdChallenger;
+use binius_verifier::{ChipVerifier, config::StdChallenger};
 use criterion::{
 	BenchmarkGroup, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main,
 	measurement::WallTime,
@@ -69,7 +68,7 @@ fn bench_primitive<C: TestCircuit>(
 		.expect("circuit produces a valid constraint system");
 
 	// The verifier fixes the shape and FRI parameters; the prover inherits them.
-	let verifier = Verifier::setup(&cs, log_instances, log_inv_rate);
+	let verifier = ChipVerifier::setup(&cs, log_instances, log_inv_rate);
 	let prover = Prover::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
 
 	// The witness buffers come from a pool that outlives the timed loop, the way a prover run over

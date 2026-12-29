@@ -19,16 +19,16 @@ use binius_ip::channel::WordIPVerifierChannel;
 use binius_math::BinarySubspace;
 use binius_transcript::{VerifierTranscript, fiat_shamir::Challenger};
 use binius_utils::DeserializeBytes;
-use binius_verifier::{
+use digest::Output;
+
+use crate::{
 	Error, SECURITY_BITS,
+	commit::BatchCommitLayout,
 	config::{B1, B128},
 	protocols::shift::{self, WiringEvalClaim, WiringInfo},
 	reduction::{ReductionOutput, reduce_constraints, verify_public_eval},
 	ring_switch::{self, RingSwitchVerifyOutput},
 };
-use digest::Output;
-
-use crate::commit::BatchCommitLayout;
 
 /// The Merkle commitment scheme over the committed field, for a given hash suite.
 pub(crate) type Scheme<H> = BinaryMerkleTreeScheme<B128, H>;
@@ -37,7 +37,7 @@ pub(crate) type Scheme<H> = BinaryMerkleTreeScheme<B128, H>;
 ///
 /// This struct encapsulates the constraint system and the committed-multilinear shape, providing
 /// the core verification logic independent of the specific IOP compilation strategy. Most users
-/// should use [`Verifier`] instead, which wraps this with a BaseFold compiler.
+/// should use [`ChipVerifier`] instead, which wraps this with a BaseFold compiler.
 ///
 /// Verification composes the AND-check, the shift reduction, and the ring-switching opening on
 /// one transcript, mirroring the prover crate's `IOPProver::prove_chip`:
@@ -53,7 +53,7 @@ pub(crate) type Scheme<H> = BinaryMerkleTreeScheme<B128, H>;
 /// A batched multilinear-evaluation sumcheck unifies both onto one shared `r_rho`.
 /// Both operand claims at that point then feed the shift.
 #[derive(Debug, Clone)]
-pub struct IOPVerifier {
+pub struct ChipIOPVerifier {
 	/// The validated single-instance constraint system shared by every instance.
 	cs: ConstraintSystem,
 	/// The committed-multilinear shape of the batch.
@@ -62,7 +62,7 @@ pub struct IOPVerifier {
 	wiring: WiringInfo,
 }
 
-impl IOPVerifier {
+impl ChipIOPVerifier {
 	/// Constructs an IOP verifier for `2^log_instances` instances of one circuit.
 	///
 	/// # Panics
@@ -116,7 +116,7 @@ impl IOPVerifier {
 	/// Verifies one M4 proof using an IOP channel.
 	///
 	/// This is the core verification logic, independent of the specific IOP compilation strategy.
-	/// For most users, [`Verifier::verify_chip`] is the simpler interface.
+	/// For most users, [`ChipVerifier::verify_chip`] is the simpler interface.
 	///
 	/// The reduction ends with a claim about the witness folded over instances at `r_rho`.
 	/// The trace's bit index is `[bit | instance | wire]`.
@@ -216,17 +216,17 @@ impl IOPVerifier {
 /// The prover is built from this verifier, so both sides share one set of FRI parameters.
 ///
 /// `H` is the hash suite the Merkle commitments and the transcript channel use, as it is for
-/// [`binius_verifier::Verifier`].
-pub struct Verifier<H: HashSuite> {
+/// [`Verifier`](crate::Verifier).
+pub struct ChipVerifier<H: HashSuite> {
 	/// The IOP verifier, holding the constraint system and the committed shape.
-	iop_verifier: IOPVerifier,
+	iop_verifier: ChipIOPVerifier,
 	/// The precomputed BaseFold verifier, holding the FRI parameters.
 	iop_compiler: BaseFoldVerifierCompiler<B128>,
 	/// The verifier creates its Merkle transcript channels with the hash suite `H`.
 	_hash_marker: PhantomData<H>,
 }
 
-impl<H> Verifier<H>
+impl<H> ChipVerifier<H>
 where
 	H: HashSuite,
 	Output<H::LeafHash>: DeserializeBytes,
@@ -241,7 +241,7 @@ where
 	pub fn setup(cs: &ConstraintSystem, log_instances: usize, log_inv_rate: usize) -> Self {
 		// The committed shape follows from one instance's length and the instance count.
 		let layout = BatchCommitLayout::for_constraint_system(cs, log_instances);
-		let iop_verifier = IOPVerifier::new(cs.clone(), layout);
+		let iop_verifier = ChipIOPVerifier::new(cs.clone(), layout);
 
 		// The oracle specs the prover commits to — the trace, plus the IntMul logup* pushforward
 		// when the circuit has IMUL constraints. Derived by replaying the verifier's
@@ -281,7 +281,7 @@ where
 	/// Returns a reference to the IOP verifier.
 	///
 	/// The prover clones this to build its matching `IOPProver`.
-	pub const fn iop_verifier(&self) -> &IOPVerifier {
+	pub const fn iop_verifier(&self) -> &ChipIOPVerifier {
 		&self.iop_verifier
 	}
 
@@ -294,8 +294,8 @@ where
 
 	/// Verifies one M4 proof.
 	///
-	/// Creates the IOP channel from the transcript, delegates to [`IOPVerifier::verify_chip`], then
-	/// finishes the channel.
+	/// Creates the IOP channel from the transcript, delegates to [`ChipIOPVerifier::verify_chip`],
+	/// then finishes the channel.
 	///
 	/// # Errors
 	///

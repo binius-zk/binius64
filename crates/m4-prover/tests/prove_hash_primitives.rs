@@ -36,10 +36,9 @@ use binius_m4_prover::{
 		TestCircuit,
 	},
 };
-use binius_m4_verifier::Verifier;
 use binius_prover::OptimalPackedB128;
 use binius_transcript::ProverTranscript;
-use binius_verifier::config::StdChallenger;
+use binius_verifier::{ChipVerifier, config::StdChallenger};
 use tracing::{debug, info_span, level_filters::LevelFilter};
 use tracing_forest::ForestLayer;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
@@ -118,7 +117,7 @@ fn prove_once<C: TestCircuit>(name: &str, log_instances: usize) {
 
 	// Set up the verifier.
 	// Build the prover from it, sharing its FRI parameters.
-	let verifier = Verifier::setup(&cs, log_instances, LOG_INV_RATE);
+	let verifier = ChipVerifier::setup(&cs, log_instances, LOG_INV_RATE);
 	let prover = Prover::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
 
 	// Warm up first, discarding the proof.
@@ -220,7 +219,7 @@ fn prove_keccak_permutation_3x() {
 // Proves 64×64→128-bit multiplications through M4 and verifies them.
 //
 // This is the only primitive here with IMUL constraints, so it covers the IntMul pushforward oracle
-// spec that `IOPVerifier::oracle_specs` derives — a wrong spec list would make the shared
+// spec that `ChipIOPVerifier::oracle_schedule` derives — a wrong spec list would make the shared
 // prover/verifier compiler disagree and fail the trace opening. Overridable via
 // `LOG_IMUL_INSTANCES`.
 #[test]
