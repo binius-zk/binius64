@@ -62,7 +62,8 @@ pub(crate) type ProverNtt = NeighborsLastMultiThread<GaoMateerPreExpanded<B128>>
 /// Evaluating its instance coordinates at `r_rho` performs that fold.
 /// So the ring-switch opens the trace at `r_j || r_rho || r_y`, matching the reduced claim.
 ///
-/// The trace oracle is not ZK, so the channel masks nothing and needs no randomness.
+/// Whether the trace oracle is masked depends on the channel: transparent under [`ChipProver`] and
+/// [`ProverM4`](crate::ProverM4), zero-knowledge under [`ZKProver`](crate::zk_config::ZKProver).
 ///
 /// With IMUL constraints the reduction commits one further oracle: the IntMul logup* pushforward.
 /// The IntMul check queues that oracle's opening itself.
