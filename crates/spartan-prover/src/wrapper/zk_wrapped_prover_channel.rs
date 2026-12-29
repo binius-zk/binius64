@@ -25,7 +25,7 @@ use binius_iop_prover::{
 	merkle_channel::MerkleIPProverChannel,
 };
 use binius_ip_prover::channel::{IPProverChannel, WordIPProverChannel};
-use binius_math::{FieldBuffer, FieldSlice, FieldVec, ntt::AdditiveNTT};
+use binius_math::{FieldBuffer, FieldSlice, FieldVec, StructuredBuffer, ntt::AdditiveNTT};
 use binius_spartan_frontend::constraint_system::WitnessLayout;
 use binius_spartan_verifier::IOPVerifier;
 use rand::CryptoRng;
@@ -320,7 +320,7 @@ where
 
 	fn prove_multi_oracle_relation(
 		&mut self,
-		operands: impl IntoIterator<Item = (Self::Oracle, FieldBuffer<P, A::Vec<P>>)>,
+		operands: impl IntoIterator<Item = (Self::Oracle, StructuredBuffer<P, A::Vec<P>>)>,
 		claim: P::Scalar,
 	) {
 		// The target is a linear image of the witness, so it is sent as the ciphertext `c = s + k`
@@ -331,8 +331,11 @@ where
 		self.send_one(claim);
 		let ciphertext = claim + self.keys[key_index];
 
-		let mut key_indicator = FieldBuffer::zeros_in(self.alloc, self.precommit_packed.log_len());
-		key_indicator.set(key_index, P::Scalar::ONE);
+		let key_indicator = StructuredBuffer::ZeroPadded {
+			inner: Box::new(FieldBuffer::from_values_in(self.alloc, &[P::Scalar::ONE]).into()),
+			log_n_blocks: self.precommit_packed.log_len(),
+			index: key_index,
+		};
 		self.inner_channel.prove_multi_oracle_relation(
 			operands
 				.into_iter()
