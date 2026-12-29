@@ -28,8 +28,8 @@ use binius_verifier::protocols::shift::evaluate_words_mle;
 use tracing::instrument;
 
 use super::{
-	SegmentWords, claims::PreparedOperandClaims, key_collection::KeyCollection,
-	phase_1::Phase1Output,
+	claims::PreparedOperandClaims, key_collection::KeyCollection, phase_1::Phase1Output,
+	segment_words::SegmentWords,
 };
 use crate::fold_word::BitAxisFolder;
 
@@ -58,7 +58,7 @@ use crate::fold_word::BitAxisFolder;
 /// The combined challenges with the witness evaluation, and the wiring multilinear's evaluation.
 #[allow(clippy::too_many_arguments)]
 #[instrument(skip_all, name = "prove_phase_2")]
-pub fn prove_phase_2<F, P, Channel, A>(
+pub(crate) fn prove_phase_2<F, P, Channel, A>(
 	key_collection: &KeyCollection,
 	words: SegmentWords<'_>,
 	prepared: &PreparedOperandClaims<F>,

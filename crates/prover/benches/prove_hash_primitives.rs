@@ -2,7 +2,7 @@
 //! End-to-end M4 proving throughput for batches of independent primitives.
 //!
 //! One benchmark runs per primitive, each proving a batch of instances of a single-instance circuit
-//! from [`binius_m4_prover::test_circuits`], which the `prove_hash_primitives` timing tests share.
+//! from `tests/common/test_circuits.rs`, which the `prove_hash_primitives` timing tests share.
 //! The `_3x` variants pack three primitives into one instance instead of one, filling the value
 //! vector more densely, so a smaller share of the committed trace is padding. Throughput is
 //! reported in primitives, not instances: the BLAKE3 and SHA-256 cores each compute two
@@ -16,23 +16,23 @@
 //! - `LOG_INSTANCES`: base-2 log of the instance count (default 13).
 //! - `LOG_INV_RATE`: base-2 log of the inverse Reed-Solomon rate (default 1 = rate 1/2).
 
+#[path = "../tests/common/test_circuits.rs"]
+mod test_circuits;
+
 use std::env;
 
 use binius_alloc::BufferPool;
 use binius_frontend::BatchWitnessFiller;
 use binius_hash::StdHashSuite;
-use binius_m4_prover::{
-	Prover,
-	test_circuits::{
-		Blake3Circuit, KeccakCircuit, Secp256k1AddIncompleteCircuit, Sha256Circuit, TestCircuit,
-	},
-};
-use binius_prover::OptimalPackedB128;
+use binius_prover::{ChipProver, OptimalPackedB128};
 use binius_transcript::ProverTranscript;
 use binius_verifier::{ChipVerifier, config::StdChallenger};
 use criterion::{
 	BenchmarkGroup, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main,
 	measurement::WallTime,
+};
+use test_circuits::{
+	Blake3Circuit, KeccakCircuit, Secp256k1AddIncompleteCircuit, Sha256Circuit, TestCircuit,
 };
 
 /// Base-2 logarithm of the instance count: 2^13 = 8192 instances.
@@ -69,7 +69,7 @@ fn bench_primitive<C: TestCircuit>(
 
 	// The verifier fixes the shape and FRI parameters; the prover inherits them.
 	let verifier = ChipVerifier::setup(&cs, log_instances, log_inv_rate);
-	let prover = Prover::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
+	let prover = ChipProver::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
 
 	// The witness buffers come from a pool that outlives the timed loop, the way a prover run over
 	// many batches would hold one. Each iteration's table returns its blocks on drop, so only the

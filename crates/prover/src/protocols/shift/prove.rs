@@ -8,11 +8,11 @@ use binius_ip_prover::channel::IPProverChannel;
 use binius_math::{BinarySubspace, univariate::EvaluationDomain};
 
 use super::{
-	SegmentWords,
 	claims::OperandClaims,
 	key_collection::KeyCollection,
 	phase_1::prove_phase_1,
 	phase_2::{ShiftOutput, prove_phase_2},
+	segment_words::SegmentWords,
 	shift_ind::{ShiftChallengePoint, ShiftIndSumcheck},
 };
 

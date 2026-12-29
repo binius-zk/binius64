@@ -7,6 +7,9 @@
 //! independent primitives one instance computes: a larger `N` fills the value vector more densely,
 //! so a smaller share of the committed trace is padding.
 
+// Included via `#[path]` from both the benchmark and the timing test, each of which uses a subset.
+#![allow(dead_code)]
+
 use std::{array, iter};
 
 use binius_circuits::{

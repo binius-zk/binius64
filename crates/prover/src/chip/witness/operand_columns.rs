@@ -393,7 +393,6 @@ mod tests {
 	use binius_math::{
 		BinarySubspace, FieldBuffer, multilinear::evaluate::evaluate, univariate::EvaluationDomain,
 	};
-	use binius_prover::{fold_word::BitAxisFolder, protocols::bitand};
 	use binius_transcript::{ProverTranscript, VerifierTranscript};
 	use binius_utils::checked_arithmetics::checked_log_2;
 	use binius_verifier::{
@@ -405,6 +404,7 @@ mod tests {
 	use proptest::prelude::*;
 
 	use super::*;
+	use crate::{fold_word::BitAxisFolder, protocols::bitand};
 
 	/// A width-1 packed field keeps one scalar per element, so the SIMD sumcheck rounds stay
 	/// simple.

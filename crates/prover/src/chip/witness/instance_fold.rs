@@ -8,9 +8,10 @@ use binius_alloc::{Allocator, CollectIntoAllocVec, VecLike};
 use binius_core::{ValueTable, word::Word};
 use binius_field::{BinaryField, PackedField};
 use binius_math::{FieldVec, inner_product::inner_product};
-pub use binius_prover::fold_word::FoldedWord;
-use binius_prover::fold_word::WordAxisFolder;
 use binius_utils::{checked_arithmetics::log2_ceil_usize, rayon::prelude::*};
+
+pub use crate::fold_word::FoldedWord;
+use crate::fold_word::WordAxisFolder;
 
 /// The committed witness of a batch, with its instance axis collapsed at a point.
 ///
@@ -163,13 +164,15 @@ mod tests {
 		},
 		test_utils::random_scalars,
 	};
-	use binius_prover::fold_word::BitAxisFolder;
 	use binius_utils::checked_arithmetics::log2_ceil_usize;
 	use binius_verifier::config::B128;
 	use rand::prelude::*;
 
 	use super::*;
-	use crate::test_utils::{N_INPUT_WORDS, crc64_circuit, populate_crc64_witness};
+	use crate::{
+		fold_word::BitAxisFolder,
+		test_utils::{N_INPUT_WORDS, crc64_circuit, populate_crc64_witness},
+	};
 
 	impl<F: BinaryField, A: Allocator> FoldedWitness<F, A> {
 		/// Evaluates the witness at a point split into a bit half and a word half.
