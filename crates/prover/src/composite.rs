@@ -15,29 +15,32 @@ use binius_hash_prover::ParallelHashSuite;
 use binius_iop_prover::{basefold::compiler::BaseFoldProverCompiler, channel::IOPProverChannel};
 use binius_ip_prover::channel::WordIPProverChannel;
 use binius_math::ntt::{NeighborsLastMultiThread, domain_context::GaoMateerPreExpanded};
-use binius_prover::{Error, protocols::shift::KeyCollection};
 use binius_transcript::{ProverTranscript, fiat_shamir::Challenger};
 use binius_utils::SerializeBytes;
 use binius_verifier::{IOPVerifierM4, VerifierM4, config::B128};
 use digest::Output;
 
-use crate::prove::{IOPProver, ProverNtt};
+use crate::{
+	Error, IOPProver,
+	chip::{ChipIOPProver, ProverNtt},
+	protocols::shift::KeyCollection,
+};
 
 /// IOP prover for a composite M4 system.
 ///
-/// It mirrors [`IOPVerifierM4`] sub-system for sub-system: the Binius64 prover for the main chip,
-/// which runs once, and this crate's data-parallel [`IOPProver`] for each numbered chip's batch of
-/// instances. The sub-proofs share one channel, and so one Fiat-Shamir transcript and one combined
-/// FRI opening.
+/// It mirrors [`IOPVerifierM4`] sub-system for sub-system: [`IOPProver`] for the main chip, which
+/// runs once, and the data-parallel [`ChipIOPProver`] for each numbered chip's batch of instances.
+/// The sub-proofs share one channel, and so one Fiat-Shamir transcript and one combined FRI
+/// opening.
 ///
 /// ## What a composite proof does not prove
 ///
 /// Chip calls are unconstrained; see [`IOPVerifierM4`] for what that leaves out.
 pub struct IOPProverM4 {
 	/// The prover for the main chip, which runs once.
-	main: binius_prover::IOPProver,
+	main: IOPProver,
 	/// The prover for each numbered chip's batch of instances, indexed by chip ID.
-	chips: Vec<IOPProver>,
+	chips: Vec<ChipIOPProver>,
 }
 
 impl IOPProverM4 {
@@ -48,7 +51,7 @@ impl IOPProverM4 {
 	/// committed with the private ones. The two are not interchangeable.
 	pub fn new(iop_verifier: &IOPVerifierM4) -> Self {
 		let main_cs = iop_verifier.main().constraint_system();
-		let main = binius_prover::IOPProver::new(
+		let main = IOPProver::new(
 			iop_verifier.main().clone(),
 			KeyCollection::build(main_cs, InoutSegment::Public),
 		);
@@ -59,7 +62,7 @@ impl IOPProverM4 {
 			.map(|chip| {
 				let key_collection =
 					KeyCollection::build(chip.constraint_system(), InoutSegment::Hidden);
-				IOPProver::new(chip.clone(), key_collection)
+				ChipIOPProver::new(chip.clone(), key_collection)
 			})
 			.collect();
 
@@ -67,12 +70,12 @@ impl IOPProverM4 {
 	}
 
 	/// The prover for the main chip.
-	pub const fn main(&self) -> &binius_prover::IOPProver {
+	pub const fn main(&self) -> &IOPProver {
 		&self.main
 	}
 
 	/// The provers for the numbered chips, indexed by chip ID.
-	pub fn chips(&self) -> &[IOPProver] {
+	pub fn chips(&self) -> &[ChipIOPProver] {
 		&self.chips
 	}
 

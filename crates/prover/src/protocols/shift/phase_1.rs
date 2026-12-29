@@ -20,11 +20,11 @@ use binius_verifier::protocols::shift::LOG_SHIFT_COUNT;
 use tracing::instrument;
 
 use super::{
-	SegmentWords,
 	claims::PreparedOperandClaims,
 	key_collection::{DenseShiftEncoding, KeyCollection},
 	monster::shift_operator_table,
 	outer::OuterShiftStage,
+	segment_words::SegmentWords,
 	shift_ind::ShiftChallenge,
 };
 
@@ -47,7 +47,7 @@ use super::{
 /// The challenge point split into its axes, alongside the leftover weights.
 /// Also the two evaluations this phase reduced to.
 #[instrument(skip_all, name = "prover_phase_1")]
-pub fn prove_phase_1<F, P, Channel, A>(
+pub(crate) fn prove_phase_1<F, P, Channel, A>(
 	key_collection: &KeyCollection,
 	words: SegmentWords<'_>,
 	prepared: &PreparedOperandClaims<F>,

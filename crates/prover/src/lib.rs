@@ -18,6 +18,8 @@
 //! - [`Prover`] - Main proving interface; call [`Prover::setup`] with a verifier, then
 //!   [`Prover::prove`] with witness data
 //! - [`IOPProver`] - Core IOP proving logic, independent of the compilation strategy
+//! - [`ChipProver`] - Proves a batch of instances of one circuit
+//! - [`ProverM4`] - Proves a composite system: a main chip and the chips it calls
 //! - [`KeyCollection`] - Precomputed keys for shift reduction (can be serialized for reuse)
 //!
 //! # Related crates
@@ -29,16 +31,22 @@
 #![warn(rustdoc::missing_crate_level_docs)]
 
 pub mod bit_matrix;
+mod chip;
+mod composite;
 mod error;
 pub mod fold_word;
 pub mod protocols;
 mod prove;
 pub mod ring_switch;
+#[cfg(test)]
+mod test_utils;
 pub mod zk_config;
 
 pub use binius_field::arch::OptimalPackedB128;
 pub use binius_hash as hash;
 pub use binius_iop_prover::{fri, merkle_tree};
+pub use chip::{ChipIOPProver, ChipProver, OperandColumns, commit_layout, pack_table};
+pub use composite::{IOPProverM4, ProverM4};
 pub use error::*;
 pub use protocols::shift::KeyCollection;
 pub use prove::*;

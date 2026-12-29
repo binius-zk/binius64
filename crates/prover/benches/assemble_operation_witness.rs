@@ -28,7 +28,7 @@ use binius_core::{
 	word::Word,
 };
 use binius_frontend::{Circuit, CircuitBuilder, Wire};
-use binius_m4_prover::OperandColumns;
+use binius_prover::OperandColumns;
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use rand::prelude::*;
 

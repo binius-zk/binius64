@@ -22,7 +22,13 @@ thiserror.workspace = true
 rustc-hash.workspace = true
 
 [dev-dependencies]
+binius-circuits = { path = "../circuits" }
+criterion = { workspace = true }
 rand = { workspace = true, features = ["thread_rng"] }
 proptest = { workspace = true }
 insta = { workspace = true }
 trybuild = { workspace = true }
+
+[[bench]]
+name = "keccak_witness_gen"
+harness = false

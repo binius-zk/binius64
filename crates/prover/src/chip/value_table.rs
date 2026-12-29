@@ -39,12 +39,8 @@ where
 	// The base packer zero-pads it up to the `2^⌈log2 n_witness_elems⌉` prefix view the oracle is
 	// sent as.
 	let layout = commit_layout(table);
-	binius_prover::pack_witness::<P, A>(
-		alloc,
-		log2_ceil_usize(layout.n_witness_elems),
-		table.as_words(),
-	)
-	.expect("the hidden buffer fills n_witness_elems field elements by construction")
+	crate::pack_witness::<P, A>(alloc, log2_ceil_usize(layout.n_witness_elems), table.as_words())
+		.expect("the hidden buffer fills n_witness_elems field elements by construction")
 }
 
 #[cfg(test)]

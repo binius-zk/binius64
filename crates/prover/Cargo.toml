@@ -34,17 +34,29 @@ tracing.workspace = true
 rand.workspace = true
 
 [dev-dependencies]
+assert_matches.workspace = true
 binius-circuits = { path = "../circuits" }
 binius-frontend = { path = "../frontend" }
 binius-math = { path = "../math", features = ["test-utils"] }
 criterion.workspace = true
+k256 = { workspace = true, features = ["arithmetic"] }
 proptest.workspace = true
 rstest.workspace = true
 rand = { workspace = true, features = ["thread_rng"] }
 sha2.workspace = true
+tracing-forest.workspace = true
+tracing-subscriber.workspace = true
 
 [lib]
 bench = false
+
+[[bench]]
+name = "assemble_operation_witness"
+harness = false
+
+[[bench]]
+name = "prove_hash_primitives"
+harness = false
 
 [[bench]]
 name = "sumcheck"

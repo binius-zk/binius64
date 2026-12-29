@@ -216,7 +216,7 @@ mod tests {
 	use rand::{SeedableRng, rngs::StdRng};
 
 	use super::{
-		super::{ShiftChallenge, ShiftChallengePoint, ShiftIndSumcheck},
+		super::shift_ind::{ShiftChallenge, ShiftChallengePoint, ShiftIndSumcheck},
 		*,
 	};
 

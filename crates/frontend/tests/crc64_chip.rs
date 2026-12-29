@@ -6,7 +6,7 @@
 //! Main learns each register state from a hint rather than computing it, so its own constraints
 //! say nothing about the CRC at all — the chip calls are what tie the states together.
 //!
-//! The plain circuit this mirrors is the CRC-64 fixture in `binius-m4-prover`'s `test_utils`.
+//! The plain circuit this mirrors is the CRC-64 fixture in `binius-prover`'s `test_utils`.
 
 use std::iter;
 

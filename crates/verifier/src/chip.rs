@@ -40,7 +40,7 @@ pub(crate) type Scheme<H> = BinaryMerkleTreeScheme<B128, H>;
 /// should use [`ChipVerifier`] instead, which wraps this with a BaseFold compiler.
 ///
 /// Verification composes the AND-check, the shift reduction, and the ring-switching opening on
-/// one transcript, mirroring the prover crate's `IOPProver::prove_chip`:
+/// one transcript, mirroring the prover crate's `ChipIOPProver::prove_chip`:
 ///
 /// 1. The AND-check verifies `A & B == C` over all rows, yielding operand claims at a row point.
 /// 2. That point's low coordinates are the instance index `r_rho`, its high coordinates `r_x`.
@@ -280,7 +280,7 @@ where
 
 	/// Returns a reference to the IOP verifier.
 	///
-	/// The prover clones this to build its matching `IOPProver`.
+	/// The prover clones this to build its matching `ChipIOPProver`.
 	pub const fn iop_verifier(&self) -> &ChipIOPVerifier {
 		&self.iop_verifier
 	}

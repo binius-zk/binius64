@@ -11,17 +11,17 @@ use binius_ip_prover::channel::IPProverChannel;
 use binius_math::{
 	BinarySubspace, multilinear::eq::eq_ind_partial_eval, univariate::EvaluationDomain,
 };
-use binius_prover::{
-	fold_word::BitAxisFolder,
-	protocols::shift::{
-		KeyCollection, KeySegment, OperandClaims, PreparedOperandClaims, ShiftChallengePoint,
-		ShiftIndOutput, ShiftIndSumcheck, ShiftOutput,
-		phase_1::{Phase1Output, SparseShiftRows},
-		phase_2::run_sumcheck,
-	},
-};
 
-use crate::witness::{FoldedWitness, FoldedWord};
+use super::{
+	KeyCollection, KeySegment, OperandClaims, PreparedOperandClaims, ShiftOutput,
+	phase_1::{Phase1Output, SparseShiftRows},
+	phase_2::run_sumcheck,
+	shift_ind::{ShiftChallengePoint, ShiftIndOutput, ShiftIndSumcheck},
+};
+use crate::{
+	chip::witness::{FoldedWitness, FoldedWord},
+	fold_word::BitAxisFolder,
+};
 
 /// Proves the batched shift-reduction, collapsing every operation's claims into one.
 ///
@@ -235,9 +235,6 @@ mod tests {
 		multilinear::{eq::eq_ind_partial_eval_scalars, evaluate::evaluate},
 		test_utils::random_scalars,
 	};
-	use binius_prover::protocols::shift::{
-		DenseShiftEncoding, KeyCollection, monster::shift_operator_row, outer::decode_shift,
-	};
 	use binius_transcript::ProverTranscript;
 	use binius_verifier::{
 		config::{B128, StdChallenger},
@@ -248,10 +245,15 @@ mod tests {
 	};
 	use rand::prelude::*;
 
-	use super::*;
+	use super::{
+		super::{
+			DenseShiftEncoding, KeyCollection, monster::shift_operator_row, outer::decode_shift,
+		},
+		*,
+	};
 	use crate::{
+		chip::witness::OperandColumns,
 		test_utils::{N_INPUT_WORDS, crc64_circuit, populate_crc64_witness},
-		witness::OperandColumns,
 	};
 
 	// The oblong evaluation of each bitand operand column A, B, C at the shift challenges.

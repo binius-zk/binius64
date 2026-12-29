@@ -3,8 +3,7 @@
 //! 64-bit multiplications.
 //!
 //! Each test proves one primitive, batched across many M4 instances, and verifies it. The circuits
-//! come from [`binius_m4_prover::test_circuits`], which the `prove_hash_primitives` benchmark
-//! shares.
+//! come from `tests/common/test_circuits.rs`, which the `prove_hash_primitives` benchmark shares.
 //! Each test's batch size is controlled by its own env var (see the `#[test]` doc comments below),
 //! expressed in the primitive's natural unit — compressions, permutations, or instances — rather
 //! than the raw M4 instance count, since some circuits pack more than one primitive per instance.
@@ -22,23 +21,23 @@
 //! worker threads by default; set `RAYON_NUM_THREADS=1` to read single-threaded times instead:
 //!
 //! ```text
-//! RUST_LOG=debug cargo test --release -p binius-m4-prover --test prove_hash_primitives \
+//! RUST_LOG=debug cargo test --release -p binius-prover --test prove_hash_primitives \
 //!     prove_blake3_compression -- --ignored --nocapture
 //! ```
+
+#[path = "common/test_circuits.rs"]
+mod test_circuits;
 
 use binius_alloc::BufferPool;
 use binius_frontend::CircuitStat;
 use binius_hash::StdHashSuite;
-use binius_m4_prover::{
-	Prover,
-	test_circuits::{
-		Blake3Circuit, ImulCircuit, KeccakCircuit, Secp256k1AddIncompleteCircuit, Sha256Circuit,
-		TestCircuit,
-	},
-};
-use binius_prover::OptimalPackedB128;
+use binius_prover::{ChipProver, OptimalPackedB128};
 use binius_transcript::ProverTranscript;
 use binius_verifier::{ChipVerifier, config::StdChallenger};
+use test_circuits::{
+	Blake3Circuit, ImulCircuit, KeccakCircuit, Secp256k1AddIncompleteCircuit, Sha256Circuit,
+	TestCircuit,
+};
 use tracing::{debug, info_span, level_filters::LevelFilter};
 use tracing_forest::ForestLayer;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
@@ -49,7 +48,7 @@ const LOG_INV_RATE: usize = 1;
 /// Reads a base-2 logarithm of a size from the environment variable `var`, or `default` if unset.
 ///
 /// Lets each test's instance count be tuned from the command line, e.g.
-/// `LOG_BLAKE3_COMPRESSIONS=16 cargo test -p binius-m4-prover --test prove_hash_primitives`.
+/// `LOG_BLAKE3_COMPRESSIONS=16 cargo test -p binius-prover --test prove_hash_primitives`.
 ///
 /// # Panics
 ///
@@ -118,7 +117,7 @@ fn prove_once<C: TestCircuit>(name: &str, log_instances: usize) {
 	// Set up the verifier.
 	// Build the prover from it, sharing its FRI parameters.
 	let verifier = ChipVerifier::setup(&cs, log_instances, LOG_INV_RATE);
-	let prover = Prover::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
+	let prover = ChipProver::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
 
 	// Warm up first, discarding the proof.
 	// This pays the one-time costs — thread-pool spin-up, lazily built tables, page faults on the
