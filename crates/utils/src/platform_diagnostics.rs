@@ -497,7 +497,8 @@ impl PlatformDiagnostics {
 								let feature = feature_match.as_str();
 								// Skip invalid feature names and generic placeholders
 								if !feature.is_empty()
-									&& !feature.contains('.') && feature != "feature"
+									&& !feature.contains('.')
+									&& feature != "feature"
 								{
 									runtime_detections
 										.entry(feature.to_string())

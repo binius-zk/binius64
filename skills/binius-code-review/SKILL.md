@@ -23,7 +23,7 @@ A review has two layers, graded differently:
    generics, namespacing — `sumcheck::prove` not `sumcheck_prove`); functional style (iterator
    combinators / `iter::zip` over mutable loops); no `unwrap` in library code (`expect` with a
    justification); turbofish over local type annotations; prover/verifier separation; precondition
-   contracts & error-handling boundaries. Run fmt (`cargo +nightly-2026-01-01 fmt --check`) and
+   contracts & error-handling boundaries. Run fmt (`cargo +nightly-2026-12-01 fmt --check`) and
    crate-scoped clippy (see the sandbox `CLAUDE.md` — `--all-features` is broken here).
 3. **Taste pass.** For each Principle, ask "does this change prefer the wrong side?" If so, raise it:
    state the principle, why it leans that way, and the **Reconsider when** signals so the author can

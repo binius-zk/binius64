@@ -896,8 +896,8 @@ pub mod tests {
 	fn test_fp64_underflow_shift() {
 		let test_cases = [
 			// (res_sig, res_exp)
-			(0x8000000000000000u64, 5),            // Normal case, no underflow
-			(0x8000000000000000u64, 0),            // Underflow case, exp = 0
+			(0x8000000000000000u64, 5), // Normal case, no underflow
+			(0x8000000000000000u64, 0), // Underflow case, exp = 0
 			(0x4000000000000000u64, -5i64 as u64), // Significant underflow
 		];
 

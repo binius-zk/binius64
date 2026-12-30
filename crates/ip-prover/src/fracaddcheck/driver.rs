@@ -410,7 +410,8 @@ mod tests {
 		rng: &mut impl rand::Rng,
 		alloc: &'a GlobalAllocator,
 		depths: &[usize],
-	) -> (Vec<Witness<P>>, Vec<FracAddCircuit<'a, GlobalAllocator, P>>, Vec<Fraction<P::Scalar>>) {
+	) -> (Vec<Witness<P>>, Vec<FracAddCircuit<'a, GlobalAllocator, P>>, Vec<Fraction<P::Scalar>>)
+	{
 		itertools::multiunzip(depths.iter().map(|&depth| {
 			let witness = Fraction::new(
 				random_field_buffer::<P>(&mut *rng, depth),
