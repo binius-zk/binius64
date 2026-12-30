@@ -282,10 +282,8 @@ impl CircuitM4 {
 	/// Generates the witness for a whole system from the main circuit's inputs.
 	///
 	/// `fill_main` assigns the witness inputs of the main circuit; every other value in the system
-	/// is derived from them. Each chip's table holds one instance per invocation that reaches it,
-	/// each at the row the invoking call names. The instance count is rounded up to a power of two
-	/// by repeating the last invocation, which satisfies the chip because the invocation it copies
-	/// does.
+	/// is derived from them. This is the infallible-callback convenience wrapper over
+	/// [`Self::try_generate_witness`].
 	///
 	/// # Panics
 	///
@@ -295,11 +293,66 @@ impl CircuitM4 {
 	where
 		F: FnOnce(&mut WitnessFiller<'_>),
 	{
+		self.try_generate_witness(|filler| {
+			fill_main(filler);
+			Ok::<(), PopulateM4Error>(())
+		})
+	}
+
+	/// Generates the witness for a whole system from the main circuit's inputs, propagating errors
+	/// returned while populating the main inputs.
+	///
+	/// `fill_main` assigns the witness inputs of the main circuit; every other value in the system
+	/// is derived from them. If `fill_main` returns an error, it is returned immediately without
+	/// evaluating the circuit. Each chip's table holds one instance per invocation that reaches it,
+	/// each at the row the invoking call names. The instance count is rounded up to a power of two
+	/// by repeating the last invocation, which satisfies the chip because the invocation it copies
+	/// does.
+	///
+	/// # Panics
+	///
+	/// Panics if the system does not pass [`Self::validate`], which covers both the ordering this
+	/// walks the chips in and the well-formedness of the operands it evaluates.
+	///
+	/// # Example
+	///
+	/// ```
+	/// use binius_core::word::Word;
+	/// use binius_frontend::{CircuitBuilder, PopulateM4Error};
+	///
+	/// #[derive(Debug, PartialEq, Eq)]
+	/// enum InputError {
+	///     Missing,
+	///     Populate(String),
+	/// }
+	///
+	/// impl From<PopulateM4Error> for InputError {
+	///     fn from(err: PopulateM4Error) -> Self {
+	///         Self::Populate(err.to_string())
+	///     }
+	/// }
+	///
+	/// let builder = CircuitBuilder::new();
+	/// let x = builder.add_witness();
+	/// builder.assert_eq("x_is_one", x, builder.add_constant(Word::ONE));
+	/// let circuit = builder.build_m4();
+	///
+	/// let err = circuit
+	///     .try_generate_witness(|_filler| Err::<(), InputError>(InputError::Missing))
+	///     .unwrap_err();
+	/// assert_eq!(err, InputError::Missing);
+	/// ```
+	pub fn try_generate_witness<F, E>(&self, fill_main: F) -> Result<WitnessM4, E>
+	where
+		F: FnOnce(&mut WitnessFiller<'_>) -> Result<(), E>,
+		E: From<PopulateM4Error>,
+	{
 		let mut main_witness_filler = self.main.circuit.new_witness_filler();
-		fill_main(&mut main_witness_filler);
+		fill_main(&mut main_witness_filler)?;
 		self.main
 			.circuit
-			.populate_wire_witness(&mut main_witness_filler)?;
+			.populate_wire_witness(&mut main_witness_filler)
+			.map_err(PopulateM4Error::from)?;
 
 		let main_values = main_witness_filler.into_value_vec();
 
@@ -864,6 +917,32 @@ mod tests {
 			})
 			.unwrap_err();
 		assert!(matches!(err, PopulateM4Error::Chip { chip_id: 0, .. }), "{err}");
+	}
+
+	#[test]
+	fn try_generate_witness_short_circuits_on_caller_error() {
+		#[derive(Debug, PartialEq, Eq)]
+		enum CustomError {
+			Input(&'static str),
+			Populate,
+		}
+
+		impl From<PopulateM4Error> for CustomError {
+			fn from(_: PopulateM4Error) -> Self {
+				Self::Populate
+			}
+		}
+
+		// Use a circuit whose assertion would fail if evaluation ran on unfilled inputs.
+		let builder = CircuitBuilder::new();
+		let a = builder.add_witness();
+		builder.assert_eq("must_be_one", a, builder.add_constant(Word::ONE));
+		let circuit = builder.build_m4();
+
+		let err = circuit
+			.try_generate_witness(|_filler| Err::<(), CustomError>(CustomError::Input("bad input")))
+			.unwrap_err();
+		assert_eq!(err, CustomError::Input("bad input"));
 	}
 
 	#[test]

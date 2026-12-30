@@ -9,21 +9,10 @@ use crate::word::Word;
 
 /// A run of value-vector words, decoded from its versioned on-disk form.
 ///
-/// The words of one proving job travel as two files, holding what the circuit itself does not fix:
-///
-/// ```text
-///     file        | holds                        | who reads it
-///     ------------+------------------------------+------------------
-///     inout       | inputs and outputs           | prover, verifier
-///     non-public  | witness and internal values  | prover only
-/// ```
-///
-/// Neither file holds the circuit's constants.
-/// Those are fixed for every instance, so they stay in the constraint system.
-/// Rebuilding the public segment puts them back in front of the words a file carries.
-///
-/// Those two files plus the circuit's constraint system are all another host needs.
-/// From the three it rebuilds the witness and proves against it.
+/// Used to store standalone word segments on disk — in particular the public inout values read by
+/// a standalone verifier alongside a constraint system and proof (full M4 witnesses serialize via
+/// [`WitnessM4`](super::m4::WitnessM4)). Constants are fixed by the constraint system and are not
+/// stored in this file.
 ///
 /// This is the owned end of the format, the one decoding produces.
 /// It owns its words because the byte buffer they came from need not outlive the call.
