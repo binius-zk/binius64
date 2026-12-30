@@ -307,8 +307,8 @@ mod tests {
 	// still verifies against the padded variable count the verifier derives from the constraint
 	// system.
 	//
-	// This is the guarantee that lets the M4 prover stop materializing the padding rows
-	// (BINIUS-388) without moving anything on the wire.
+	// This is the guarantee that lets the batched chip prover avoid materializing padding rows
+	// without changing anything on the wire.
 	#[test]
 	fn unpadded_columns_prove_identically_to_padded_ones() {
 		let mut rng = StdRng::seed_from_u64(2);

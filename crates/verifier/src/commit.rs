@@ -88,8 +88,8 @@ impl BatchCommitLayout {
 	/// - `cs`: the single-instance constraint system shared by every instance.
 	/// - `log_instances`: base-2 logarithm of the instance count.
 	pub fn for_constraint_system(cs: &ConstraintSystem, log_instances: usize) -> Self {
-		// Only the hidden segment is committed, which under M4's split is the inout values
-		// followed by the private ones.
+		// Only the hidden segment is committed, which under the hidden-inout split is the inout
+		// values followed by the private ones.
 		// The shared constants are known to the verifier, so they stay off the oracle.
 		let layout = Self::new(cs.n_hidden_words(InoutSegment::Hidden), log_instances);
 

@@ -1,6 +1,6 @@
 // Copyright 2026 The Binius Developers
 
-//! The batched shift-reduction prover for the data-parallel Binius64 M4 proof system.
+//! The batched shift-reduction prover for data-parallel Binius64 chips.
 
 use std::iter;
 

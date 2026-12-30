@@ -7,7 +7,7 @@ use std::error::Error;
 use binius_examples::{ExampleCircuit, setup};
 use binius_frontend::{CircuitBuilder, CircuitM4};
 use binius_hash::StdHashSuite;
-use binius_prover::{OptimalPackedB128, ProverM4};
+use binius_prover::{OptimalPackedB128, Prover};
 use binius_utils::platform_diagnostics::PlatformDiagnostics;
 use binius_verifier::{
 	config::StdChallenger,
@@ -67,7 +67,7 @@ pub struct ConstraintSystemBenchmarkContext<'a, B: ExampleBenchmark> {
 	pub circuit: &'a CircuitM4,
 	pub example: &'a B::Example,
 	pub instance: &'a B::Instance,
-	pub prover: &'a ProverM4<OptimalPackedB128, StdHashSuite>,
+	pub prover: &'a Prover<OptimalPackedB128, StdHashSuite>,
 }
 
 // Every field is a shared reference, so the context is a cheap by-value view for any `B`.

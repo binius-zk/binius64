@@ -1,286 +1,31 @@
 // Copyright 2025 Irreducible Inc.
 // Copyright 2026 The Binius Developers
 
-use std::{marker::PhantomData, mem::MaybeUninit};
+//! Proving a whole [`ConstraintSystemM4`](binius_core::constraint_system::m4::ConstraintSystemM4):
+//! the main chip and every numbered chip.
 
-use binius_alloc::{Allocator, BufferPool, VecLike};
+use std::{iter, marker::PhantomData};
+
+use binius_alloc::{Allocator, BufferPool};
 use binius_core::{
-	constraint_system::{ConstraintSystem, InoutSegment, Operand, ValueVec},
-	word::Word,
+	Word,
+	constraint_system::{InoutSegment, m4::WitnessM4},
 };
-use binius_field::{PackedField, Rijndael8b as B8};
+use binius_field::PackedField;
 use binius_hash_prover::ParallelHashSuite;
 use binius_iop_prover::{basefold::compiler::BaseFoldProverCompiler, channel::IOPProverChannel};
-use binius_ip::sumcheck::SumcheckOutput;
 use binius_ip_prover::channel::WordIPProverChannel;
-use binius_math::{
-	BinarySubspace, FieldBuffer, FieldVec,
-	ntt::{NeighborsLastMultiThread, domain_context::GaoMateerPreExpanded},
-};
+use binius_math::ntt::{NeighborsLastMultiThread, domain_context::GaoMateerPreExpanded};
 use binius_transcript::{ProverTranscript, fiat_shamir::Challenger};
-use binius_utils::{
-	SerializeBytes,
-	checked_arithmetics::log2_ceil_usize,
-	rayon::{prelude::*, task_size::IndexedParallelIteratorExt},
-};
-use binius_verifier::{
-	IOPVerifier, Verifier,
-	config::{B128, LOG_WORDS_PER_ELEM},
-	protocols::bitand::AndCheckOutput,
-};
+use binius_utils::SerializeBytes;
+use binius_verifier::{IOPVerifier, Verifier, config::B128};
 use digest::Output;
 
-use super::error::Error;
 use crate::{
-	protocols::{
-		binmul, bitand, intmul,
-		rerand::OperandWitness,
-		shift::{self, KeyCollection, OperandClaims, ShiftOutput},
-	},
-	ring_switch,
+	Error, MainIOPProver,
+	chip::{ChipIOPProver, ProverNtt},
+	protocols::shift::KeyCollection,
 };
-
-/// Type alias for the prover NTT parameterized by field.
-type ProverNTT<F> = NeighborsLastMultiThread<GaoMateerPreExpanded<F>>;
-
-/// IOP prover for a particular constraint system.
-///
-/// This struct encapsulates the constraint system and pre-computed keys,
-/// providing the core proving logic independent of the specific IOP compilation strategy.
-/// Most users should use [`Prover`] instead, which wraps this with a BaseFold compiler.
-#[derive(Debug)]
-pub struct IOPProver {
-	constraint_system: ConstraintSystem,
-	n_witness_elems: usize,
-	key_collection: KeyCollection,
-}
-
-impl IOPProver {
-	/// Constructs an IOP prover from an IOP verifier and pre-computed keys.
-	pub fn new(iop_verifier: IOPVerifier, key_collection: KeyCollection) -> Self {
-		let n_witness_elems = iop_verifier.n_witness_elems();
-		let constraint_system = iop_verifier.into_constraint_system();
-		Self {
-			constraint_system,
-			n_witness_elems,
-			key_collection,
-		}
-	}
-
-	/// Returns the constraint system.
-	pub const fn constraint_system(&self) -> &ConstraintSystem {
-		&self.constraint_system
-	}
-
-	/// Returns a reference to the KeyCollection.
-	///
-	/// This can be used to serialize the KeyCollection for later use.
-	pub const fn key_collection(&self) -> &KeyCollection {
-		&self.key_collection
-	}
-
-	/// Proves using an IOP channel interface.
-	///
-	/// This is the core proving logic, independent of the specific IOP compilation strategy.
-	/// For most users, [`Prover::prove`] is the simpler interface.
-	pub fn prove<A, P, Channel>(
-		&self,
-		witness: &ValueVec,
-		channel: &mut Channel,
-		alloc: &A,
-	) -> Result<(), Error>
-	where
-		A: Allocator,
-		P: PackedField<Scalar = B128>,
-		Channel: IOPProverChannel<P, A> + WordIPProverChannel<B128, Word = Word>,
-	{
-		let cs = &self.constraint_system;
-
-		// [phase] Setup - initialization and constraint system setup
-		//
-		// Only the non-public words are committed as the trace oracle; the public segment is a
-		// verifier-known polynomial.
-		let setup_guard = tracing::debug_span!("Prepare witness").entered();
-		// The oracle is the `n_witness_elems` the words fill, sent as its `2^⌈log2 n⌉` prefix view.
-		let witness_packed = pack_witness::<P, _>(
-			alloc,
-			log2_ceil_usize(self.n_witness_elems),
-			witness.non_public(),
-		)?;
-		drop(setup_guard);
-
-		// Observe the inout words, which includes them in Fiat-Shamir. The constants are fixed by
-		// the constraint system, so only the per-instance values are observed.
-		channel.observe_words(witness.inout());
-
-		// [phase] Witness Commit - witness generation and commitment
-		let witness_commit_guard = tracing::info_span!("Commit witness").entered();
-
-		// Commit witness via channel.
-		let trace_oracle = channel.send_oracle(witness_packed.as_view());
-
-		drop(witness_commit_guard);
-
-		// [phase] IntMul Reduction - multiplication constraint reduction
-		//
-		// Skipped entirely (no transcript messages) when the constraint system has no IMUL
-		// constraints. The verifier applies the identical guard, so the transcript stays in sync;
-		// the IntMul claim is then a zero claim, contributing nothing to the shift reduction.
-		//
-		// The columns are kept with the output, since the BitAnd sumcheck re-reads them.
-		let intmul = if cs.n_imul_constraints() > 0 {
-			let intmul_guard = tracing::info_span!(
-				"[phase] IntMul check",
-				n_constraints = cs.imul_constraints.len()
-			)
-			.entered();
-			let mul_columns = tracing::debug_span!("Assemble columns")
-				.in_scope(|| build_operation_columns(&cs.imul_constraints, witness, alloc));
-
-			let [a, b, lo, hi] = &mul_columns;
-			let intmul_output = intmul::prove::<_, _, P, _>([a, b, lo, hi], &mut *channel, alloc)?;
-			drop(intmul_guard);
-			Some((mul_columns, intmul_output))
-		} else {
-			None
-		};
-
-		// [phase] BinMul Reduction - GHASH-field multiplication constraint reduction
-		//
-		// Runs immediately after the IntMul reduction and before BitAnd, matching the verifier so
-		// the transcript stays in sync. Skipped entirely (no transcript messages) when there are
-		// no BMUL constraints; the BinMul claim is then a zero claim, contributing nothing to the
-		// shift reduction.
-		let binmul = if cs.n_bmul_constraints() > 0 {
-			let binmul_guard = tracing::info_span!(
-				"[phase] BinMul check",
-				n_constraints = cs.bmul_constraints.len()
-			)
-			.entered();
-			let binmul_columns = tracing::debug_span!("Assemble columns")
-				.in_scope(|| build_operation_columns(&cs.bmul_constraints, witness, alloc));
-
-			let [a_lo, a_hi, b_lo, b_hi, c_lo, c_hi] = &binmul_columns;
-			let binmul_output = binmul::prove::<_, _, P, _>(
-				[a_lo, a_hi, b_lo, b_hi, c_lo, c_hi],
-				&mut *channel,
-				alloc,
-			);
-			drop(binmul_guard);
-			Some((binmul_columns, binmul_output))
-		} else {
-			None
-		};
-
-		// [phase] BitAnd Reduction - AND constraint reduction
-		//
-		// Its sumcheck carries the multiplications' per-bit operand claims, IntMul first.
-		let operands = [
-			intmul.as_ref().map(|(columns, output)| OperandWitness {
-				words: columns.iter().map(|column| &**column).collect(),
-				claims: output.operand_claims(),
-			}),
-			binmul.as_ref().map(|(columns, output)| OperandWitness {
-				words: columns.iter().map(|column| &**column).collect(),
-				claims: output.operand_claims(),
-			}),
-		]
-		.into_iter()
-		.flatten()
-		.collect::<Vec<_>>();
-		let bitand_guard =
-			tracing::info_span!("[phase] BitAnd check", n_constraints = cs.and_constraints.len())
-				.entered();
-		let AndCheckOutput {
-			z_challenge,
-			rerand,
-		} = {
-			// Only the `A` and `B` columns are built; the reduction derives `C = A & B`.
-			let bitand_columns = tracing::debug_span!("Assemble columns")
-				.in_scope(|| build_operation_columns(&cs.and_constraints, witness, alloc));
-			bitand::prove::<_, B128, P, _, _>(bitand_columns, &operands, &mut *channel, alloc)
-		};
-		drop(bitand_guard);
-
-		// [phase] Zero Reduction - linear constraint reduction
-		//
-		// Every operation is claimed at one constraint point: the BitAnd sumcheck's point, extended
-		// when the ZERO set is wider. The extension is drawn here, where the verifier draws it. See
-		// `IOPVerifier::verify` for why the Zero reduction carries no message.
-		let claims = OperandClaims::from_rerand(cs, 0, z_challenge, &rerand, || channel.sample());
-
-		// The shift reduction folds the bit axis over the 64-point domain, as the verifier's
-		// `shift::check_eval` does.
-		let subspace = BinarySubspace::<B8>::with_dim(Word::LOG_BITS).isomorphic();
-
-		// [phase] Shift Reduction - shift operations
-		let shift_guard = tracing::info_span!(
-			"[phase] Shift Reduction",
-			phase = "shift_reduction",
-			perfetto_category = "phase"
-		)
-		.entered();
-		let ShiftOutput {
-			sumcheck: SumcheckOutput {
-				challenges: eval_point,
-				eval: _,
-			},
-			wiring_eval,
-		} = shift::prove::<_, P, _, _>(
-			&self.key_collection,
-			witness.public(),
-			witness.non_public(),
-			claims,
-			&subspace,
-			&mut *channel,
-			alloc,
-		);
-		drop(shift_guard);
-
-		// Split the shift's final point `r_j || r_y || r_segment` into its three parts. The bit
-		// index `r_j` addresses a bit within a 64-bit word, the segment selector `r_segment` is
-		// the last coordinate, and the word index `r_y` is everything in between.
-		let witness_point = &eval_point[..eval_point.len() - 1];
-		let (r_j, r_y) = witness_point.split_at(Word::LOG_BITS);
-
-		// Prove the public segment's evaluation claim, which the verifier's public-input check
-		// consumes.
-		ring_switch::prove_public_eval::<_, P, _>(alloc, witness.public(), r_j, r_y, &mut *channel);
-
-		// The wiring evaluation the verifier closes the shift check with, sent where it reads it:
-		// after the public segment's claim.
-		channel.send_public_claim(wiring_eval);
-
-		// [phase] Ring-Switching + PCS Opening
-		let pcs_guard = tracing::info_span!(
-			"[phase] PCS Opening",
-			phase = "pcs_opening",
-			perfetto_category = "phase"
-		)
-		.entered();
-
-		// Ring-switching reduction of the witness claim, at the point above less its segment
-		// selector — the verifier consumes that when reconstructing the full witness evaluation.
-		let ring_switch::RingSwitchOutput {
-			rs_eq_ind,
-			sumcheck_claim,
-		} = ring_switch::prove(
-			alloc,
-			witness_packed.as_view(),
-			self.n_witness_elems,
-			witness_point,
-			&mut *channel,
-		);
-
-		// Prove oracle relations via channel (runs BaseFold internally). The intmul pushforward
-		// relation, when the IntMul reduction ran, was already queued inside phase 5.
-		channel.prove_oracle_relation(trace_oracle, rs_eq_ind, sumcheck_claim);
-
-		drop(pcs_guard);
-
-		Ok(())
-	}
-}
 
 /// Warns once per process if the CPU supports carryless multiply but this build does not use it.
 ///
@@ -307,24 +52,155 @@ fn warn_on_software_field_arithmetic() {
 #[cfg(not(target_arch = "x86_64"))]
 const fn warn_on_software_field_arithmetic() {}
 
-/// Struct for proving instances of a particular constraint system.
+/// IOP prover for a composite system.
 ///
-/// The [`Self::setup`] constructor pre-processes reusable structures for proving instances of the
-/// given constraint system. Then [`Self::prove`] is called one or more times with individual
-/// instances.
+/// It mirrors [`IOPVerifier`] sub-system for sub-system: [`MainIOPProver`] for the main chip,
+/// which runs once, and the data-parallel [`ChipIOPProver`] for each numbered chip's batch of
+/// instances. The sub-proofs share one channel, and so one Fiat-Shamir transcript and one combined
+/// FRI opening.
+///
+/// ## What a composite proof does not prove
+///
+/// Chip calls are unconstrained; see [`IOPVerifier`] for what that leaves out.
+pub struct IOPProver {
+	/// The prover for the main chip, which runs once.
+	main: MainIOPProver,
+	/// The prover for each numbered chip's batch of instances, indexed by chip ID.
+	chips: Vec<ChipIOPProver>,
+}
+
+/// Derives the shift key collections for every sub-system of an [`IOPVerifier`]: main's first
+/// over [`InoutSegment::Public`], then each chip's in ID order over [`InoutSegment::Hidden`].
+///
+/// The two segments are not interchangeable: main's inout values are the statement, whereas each
+/// chip's inout values are committed with its private ones.
+pub fn build_key_collections(iop_verifier: &IOPVerifier) -> Vec<KeyCollection> {
+	iter::once(KeyCollection::build(iop_verifier.main().constraint_system(), InoutSegment::Public))
+		.chain(
+			iop_verifier
+				.chips()
+				.iter()
+				.map(|chip| KeyCollection::build(chip.constraint_system(), InoutSegment::Hidden)),
+		)
+		.collect()
+}
+
+impl IOPProver {
+	/// Builds the sub-provers matching an IOP verifier, deriving each one's shift keys.
+	///
+	/// The main chip's keys are built over the public segment, since its inout values are the
+	/// statement; every chip's are built over the hidden segment, since its inout values are
+	/// committed with the private ones. The two are not interchangeable.
+	pub fn new(iop_verifier: &IOPVerifier) -> Self {
+		let key_collections = build_key_collections(iop_verifier);
+		Self::with_key_collections(iop_verifier, key_collections)
+	}
+
+	/// Builds the sub-provers matching an IOP verifier from prebuilt shift keys.
+	///
+	/// # Preconditions
+	///
+	/// * `key_collections` contains one entry for the main chip (built over
+	///   [`InoutSegment::Public`]) followed by one entry per numbered chip in ID order (each built
+	///   over [`InoutSegment::Hidden`])
+	/// * `key_collections.len() == 1 + iop_verifier.chips().len()`
+	///
+	/// # Panics
+	///
+	/// Panics if `key_collections.len() != 1 + iop_verifier.chips().len()`.
+	pub(crate) fn with_key_collections(
+		iop_verifier: &IOPVerifier,
+		key_collections: Vec<KeyCollection>,
+	) -> Self {
+		warn_on_software_field_arithmetic();
+		assert_eq!(
+			key_collections.len(),
+			1 + iop_verifier.chips().len(),
+			"expected one key collection for main and one per chip"
+		);
+		let mut keys = key_collections.into_iter();
+		let main = MainIOPProver::new(
+			iop_verifier.main().clone(),
+			keys.next()
+				.expect("length checked to be at least one above"),
+		);
+		let chips = iter::zip(iop_verifier.chips(), keys)
+			.map(|(chip, key_collection)| ChipIOPProver::new(chip.clone(), key_collection))
+			.collect();
+		Self { main, chips }
+	}
+
+	/// The prover for the main chip.
+	pub const fn main(&self) -> &MainIOPProver {
+		&self.main
+	}
+
+	/// The provers for the numbered chips, indexed by chip ID.
+	pub fn chips(&self) -> &[ChipIOPProver] {
+		&self.chips
+	}
+
+	/// Proves that a witness satisfies the composite system, using an IOP channel.
+	///
+	/// The sub-proofs run on one channel in the order
+	/// [`IOPVerifier::verify`](binius_verifier::IOPVerifier::verify) reads them — the main chip,
+	/// then the chips in ID order. One channel is one Fiat-Shamir transcript, so the two orders
+	/// must agree exactly.
+	///
+	/// The main chip's prover observes its own inout values from the witness, so the statement is
+	/// not a separate argument here as it is on the verifier.
+	///
+	/// ## Preconditions
+	/// * the witness holds one table per chip of the system this prover was built for
+	///
+	/// # Errors
+	///
+	/// Returns an error if the main chip's witness does not fit its committed shape.
+	pub fn prove<P, Channel, A>(
+		&self,
+		witness: &WitnessM4,
+		channel: &mut Channel,
+		alloc: &A,
+	) -> Result<(), Error>
+	where
+		P: PackedField<Scalar = B128>,
+		Channel: IOPProverChannel<P, A> + WordIPProverChannel<B128, Word = Word>,
+		A: Allocator,
+	{
+		// A short witness would leave the trailing chips' oracles unsent while the verifier still
+		// reads them, so hold the two to the same length rather than letting `zip` truncate.
+		assert_eq!(
+			witness.tables.len(),
+			self.chips.len(),
+			"the witness must hold one table per chip of the system this prover was built for"
+		);
+
+		self.main.prove::<_, P, _>(&witness.main, channel, alloc)?;
+		for (prover, table) in iter::zip(&self.chips, &witness.tables) {
+			prover.prove_chip::<P, _, _, _>(table, channel, alloc);
+		}
+		Ok(())
+	}
+}
+
+/// Proves a composite system.
+///
+/// Built from a [`Verifier`], so both sides share one set of FRI parameters.
+///
+/// See [`IOPVerifier`] for what a composite proof does and does not establish.
 pub struct Prover<P, H>
 where
 	P: PackedField<Scalar = B128>,
 	H: ParallelHashSuite,
 {
-	/// The constraint system and the reduction that commits it, independent of the commitment.
 	iop_prover: IOPProver,
-	/// The commitment scheme's parameters, mirrored from the verifier this prover was set up for.
-	iop_compiler: BaseFoldProverCompiler<P, ProverNTT<B128>>,
+	/// The precomputed BaseFold prover, holding the NTT and the FRI parameters.
+	basefold_compiler: BaseFoldProverCompiler<P, ProverNtt>,
 	/// The pool that recycles this prover's working buffers. It lives for the prover's lifetime,
-	/// so blocks freed by one `prove` call are reused by the next.
+	/// so blocks freed by one proof are reused by the next.
 	pool: BufferPool,
-	/// The prover creates its Merkle transcript channels with the hash suite `H`.
+	/// The prover creates its Merkle transcript channels with the hash suite `H`, matching the
+	/// verifier it was built from.
 	_hash_marker: PhantomData<H>,
 }
 
@@ -334,47 +210,54 @@ where
 	H: ParallelHashSuite,
 	Output<H::LeafHash>: SerializeBytes,
 {
-	/// Constructs a prover corresponding to a constraint system verifier.
+	/// Builds the prover from a verifier, inheriting its sub-systems and FRI parameters.
 	///
-	/// See [`Prover`] struct documentation for details.
-	pub fn setup(verifier: Verifier<H>) -> Result<Self, Error> {
-		let key_collection =
-			KeyCollection::build(verifier.constraint_system(), InoutSegment::Public);
-		Self::setup_with_key_collection(verifier, key_collection)
+	/// The prover encodes the codeword with the multithreaded NTT, spread across the cores.
+	/// Reusing the verifier's compiler keeps both sides on one set of FRI parameters.
+	pub fn setup(verifier: &Verifier<H>) -> Self {
+		let key_collections = build_key_collections(verifier.iop_verifier());
+		Self::setup_with_key_collections(verifier, key_collections)
 	}
 
-	/// Constructs a prover with a pre-built KeyCollection.
+	/// Builds the prover from a verifier and prebuilt shift key collections, skipping key
+	/// construction.
 	///
-	/// This allows loading a previously serialized KeyCollection to avoid
-	/// the expensive key building phase during setup.
-	pub fn setup_with_key_collection(
-		verifier: Verifier<H>,
-		key_collection: KeyCollection,
-	) -> Result<Self, Error> {
-		warn_on_software_field_arithmetic();
-
-		// Rebuild the verifier's evaluation domain, which its compiler fixed as the Gao-Mateer
-		// basis of that dimension.
+	/// The prover encodes the codeword with the multithreaded NTT, spread across the cores.
+	/// Reusing the verifier's compiler keeps both sides on one set of FRI parameters.
+	///
+	/// # Preconditions
+	///
+	/// * `key_collections` contains one entry for the main chip (built over
+	///   [`InoutSegment::Public`]) followed by one entry per numbered chip in ID order (each built
+	///   over [`InoutSegment::Hidden`]), as produced by [`build_key_collections`]
+	/// * `key_collections.len() == 1 + verifier.iop_verifier().chips().len()`
+	///
+	/// # Panics
+	///
+	/// Panics if `key_collections.len() != 1 + verifier.iop_verifier().chips().len()`.
+	pub fn setup_with_key_collections(
+		verifier: &Verifier<H>,
+		key_collections: Vec<KeyCollection>,
+	) -> Self {
+		// Reuse the verifier's evaluation domain so both sides agree on the code: its compiler
+		// fixed that domain as the Gao-Mateer basis of this dimension.
 		let domain_context =
 			GaoMateerPreExpanded::generate(verifier.iop_compiler().max_log_domain_size());
-		// FIXME TODO For mobile phones, the number of shares should potentially be more than the
-		// number of threads, because the threads/cores have different performance (but in the NTT
-		// each share has the same amount of work)
+
+		// Spread the NTT across the available cores.
 		let log_num_shares = binius_utils::rayon::current_num_threads().ilog2() as usize;
 		let ntt = NeighborsLastMultiThread::new(domain_context, log_num_shares);
 
-		// Mirror the verifier's parameters, so neither side can pick its own.
-		let iop_compiler =
+		// Inherit the verifier's oracle specs and FRI parameters verbatim.
+		let basefold_compiler =
 			BaseFoldProverCompiler::from_verifier_compiler(verifier.iop_compiler(), ntt);
 
-		let iop_prover = IOPProver::new(verifier.into_iop_verifier(), key_collection);
-
-		Ok(Prover {
-			iop_prover,
-			iop_compiler,
+		Self {
+			iop_prover: IOPProver::with_key_collections(verifier.iop_verifier(), key_collections),
+			basefold_compiler,
 			pool: BufferPool::new(),
 			_hash_marker: PhantomData,
-		})
+		}
 	}
 
 	/// Returns a reference to the IOP prover.
@@ -382,324 +265,314 @@ where
 		&self.iop_prover
 	}
 
-	/// Returns a reference to the KeyCollection.
+	/// Proves that a witness satisfies the composite system.
 	///
-	/// This can be used to serialize the KeyCollection for later use.
-	pub const fn key_collection(&self) -> &KeyCollection {
-		self.iop_prover.key_collection()
-	}
-
-	pub fn prove<Challenger_: Challenger + Clone>(
+	/// Creates the IOP channel from the transcript, delegates to [`IOPProver::prove`], then
+	/// finishes the channel with the combined FRI opening.
+	///
+	/// # Errors
+	///
+	/// Returns an error if the main chip's witness does not fit its committed shape.
+	pub fn prove<Challenger_>(
 		&self,
-		witness: &ValueVec,
+		witness: &WitnessM4,
 		transcript: &mut ProverTranscript<Challenger_>,
-	) -> Result<(), Error> {
-		let cs = self.iop_prover.constraint_system();
-
+	) -> Result<(), Error>
+	where
+		Challenger_: Challenger,
+	{
+		let main_cs = self.iop_prover.main().constraint_system();
+		// Span attributes report the main chip's counts.
 		let _prove_guard = tracing::info_span!(
 			"Prove",
-			n_hidden_words = cs.n_hidden_words(InoutSegment::Public),
-			n_bitand = cs.and_constraints.len(),
-			n_intmul = cs.imul_constraints.len(),
+			n_hidden_words = main_cs.n_hidden_words(InoutSegment::Public),
+			n_bitand = main_cs.and_constraints.len(),
+			n_intmul = main_cs.imul_constraints.len(),
 		)
 		.entered();
 
 		// Working buffers for this proof are drawn from the prover's pool, recycling blocks freed
-		// by earlier proofs. The pool is passed as an `&BufferPool` allocator, and the channel
-		// commits its Merkle trees out of the same pool.
+		// by earlier proofs. The channel commits its Merkle trees out of the same pool.
 		let alloc = &self.pool;
-
-		// The unified channel takes an rng to mask ZK oracles, but a plain `Prover` produces a
-		// transparent proof whose only oracle is non-ZK, so no masks are drawn and the rng is never
-		// consumed.
+		// A composite proof is transparent: every oracle is committed without a mask, so the
+		// channel draws no randomness.
 		let mut channel = self
-			.iop_compiler
+			.basefold_compiler
 			.create_channel_without_zk_from_transcript::<H, Challenger_, _, _>(transcript, alloc);
 		self.iop_prover
-			.prove::<_, P, _>(witness, &mut channel, &alloc)?;
+			.prove::<P, _, _>(witness, &mut channel, &alloc)?;
+
+		let _scope = tracing::debug_span!("PCS opening").entered();
 		channel.finish();
+
 		Ok(())
 	}
 }
 
-/// Packs committed witness words into the field buffer committed as the trace oracle.
-///
-/// Two 64-bit words are packed little-endian into one 128-bit field element.
-/// The element sequence is zero-padded up to `2^log_witness_elems`.
-///
-/// # Arguments
-///
-/// - `alloc`: the allocator the packed buffer is drawn from.
-/// - `log_witness_elems`: base-2 logarithm of the committed field-element count.
-/// - `witness`: the committed witness words, in value-vector order.
-///
-/// # Returns
-///
-/// The packed multilinear over `log_witness_elems` variables, ready to commit.
-///
-/// # Errors
-///
-/// Returns an error when the words do not fit in `2^log_witness_elems` field elements.
-pub fn pack_witness<P: PackedField<Scalar = B128>, A: Allocator>(
-	alloc: &A,
-	log_witness_elems: usize,
-	witness: &[Word],
-) -> Result<FieldVec<P, A>, Error> {
-	// The number of field elements that constitute the packed witness.
-	let n_witness_elems = witness.len().div_ceil(1 << LOG_WORDS_PER_ELEM);
-	if n_witness_elems > 1 << log_witness_elems {
-		return Err(Error::ArgumentError {
-			arg: "witness".to_string(),
-			msg: "witness element count is incompatible with the constraint system".to_string(),
-		});
-	}
-
-	let len = 1 << log_witness_elems.saturating_sub(P::LOG_WIDTH);
-	let mut padded_witness_elems = alloc.alloc::<P>(len);
-
-	// Pack word pairs into B128 elements (2 words per field element), then group into P.
-	// Zero-pad up to the power-of-two witness polynomial length after the real words.
-	let (pairs, word_remaining) = witness.as_chunks::<2>();
-	let aligned_len = pairs.len() / P::WIDTH * P::WIDTH;
-	let (pairs_aligned, word_pair_remaining) = pairs.split_at(aligned_len);
-	// The buffer is sized for the whole padded witness, which the trailing element and the zero
-	// padding below fill out, so the aligned groups are written straight into its spare capacity
-	// rather than collected into a buffer of their own.
-	let n_aligned_elems = aligned_len / P::WIDTH;
-	(
-		pairs_aligned.par_chunks(P::WIDTH),
-		padded_witness_elems.spare_capacity_mut()[..n_aligned_elems].par_iter_mut(),
-	)
-		.into_par_iter()
-		.with_min_task_bytes::<P>()
-		.for_each(|(word_pairs, out)| {
-			out.write(P::from_scalars(
-				word_pairs
-					.iter()
-					.map(|[w0, w1]| B128::new(((w1.0 as u128) << 64) | (w0.0 as u128))),
-			));
-		});
-	// Safety: `aligned_len` is an exact multiple of `P::WIDTH`, so the chunk iterator yields
-	// exactly `n_aligned_elems` items — the same length as the spare-capacity slice it is zipped
-	// with. That equal length is what makes this sound: rayon's zip silently truncates to the
-	// shorter side, so a mismatch would leave slots uninitialized. With the lengths equal, the loop
-	// above writes each of the first `n_aligned_elems` slots exactly once.
-	unsafe { padded_witness_elems.set_len(n_aligned_elems) };
-
-	// The trailing partial group: any leftover word pairs (fewer than `P::WIDTH` of them) together
-	// with a final unpaired word are packed into a single `P` element. This keeps the zero padding
-	// strictly after the last real word, rather than splitting the unpaired word into a separate
-	// element and leaving a zero in the middle of the witness (BINIUS-173).
-	if !word_pair_remaining.is_empty() || !word_remaining.is_empty() {
-		let word_pairs = word_pair_remaining
-			.iter()
-			.copied()
-			.chain(word_remaining.iter().map(|&word| [word, Word::ZERO]));
-		padded_witness_elems.push(P::from_scalars(
-			word_pairs.map(|[w0, w1]| B128::new(((w1.0 as u128) << 64) | (w0.0 as u128))),
-		));
-	}
-
-	padded_witness_elems.resize(len, P::default());
-
-	Ok(FieldBuffer::new(log_witness_elems, padded_witness_elems))
-}
-
-/// Evaluates the leading `N_COLS` operands of every constraint against the witness, one
-/// materialized column per operand.
-///
-/// Column `i` holds operand `i` of every constraint, in the constraint type's storage order — the
-/// order the shift reduction batches operands in. Each column has exactly one row per constraint,
-/// in the same order, and nothing beyond them: every reduction rounds the constraint axis up to
-/// `constraints.len().next_power_of_two()` itself and reads the rows past a column's end as zero,
-/// which satisfies every constraint type.
-///
-/// An empty constraint slice still yields one zero row. [`ConstraintSystem::log_and_constraints`]
-/// reports `None` for an empty AND set and the verifier reads that as *zero* constraint variables —
-/// one all-zero row, not zero rows — and the BitAnd check has no skip branch. The two
-/// multiplication checks run only on a non-empty constraint set, so only AND reaches this.
-///
-/// [`ConstraintSystem::log_and_constraints`]: binius_core::constraint_system::ConstraintSystem::log_and_constraints
-///
-/// `N_COLS` may be smaller than `ARITY`, in which case the trailing operands are not evaluated. The
-/// BitAnd check uses that to skip its `C` column: on a satisfying witness `C = A & B` holds
-/// word-by-word, so the reduction derives it from the `A` and `B` columns instead.
-fn build_operation_columns<C, A, const ARITY: usize, const N_COLS: usize>(
-	constraints: &[C],
-	witness: &ValueVec,
-	alloc: &A,
-) -> [A::Vec<Word>; N_COLS]
-where
-	C: AsRef<[Operand; ARITY]> + Sync,
-	A: Allocator,
-{
-	const {
-		assert!(N_COLS <= ARITY, "N_COLS must not exceed the constraint arity");
-	}
-
-	let n_constraints = constraints.len();
-	// One row per constraint, and one standing in for an empty set (see above).
-	let n_rows = n_constraints.max(1);
-	(0..N_COLS)
-		.into_par_iter()
-		.map(|op_idx| {
-			let mut column = alloc.alloc::<Word>(n_rows);
-			// The allocator may hand back more capacity than requested, so bound the spare slice to
-			// the row count.
-			let rows = &mut column.spare_capacity_mut()[..n_rows];
-			// No constraint writes the empty set's row, so zero it here.
-			if n_constraints == 0 {
-				rows.fill(MaybeUninit::new(Word::ZERO));
-			}
-			(constraints, &mut *rows)
-				.into_par_iter()
-				.for_each(|(constraint, out)| {
-					out.write(witness.eval_operand(&constraint.as_ref()[op_idx]));
-				});
-			// Safety: the parallel loop writes each of the `n_rows` entries exactly once, since the
-			// zip is over equal-length sides — except when the constraint set is empty and the one
-			// row standing in for it was zeroed above.
-			unsafe { column.set_len(n_rows) };
-			column
-		})
-		.collect::<Vec<_>>()
-		.try_into()
-		.unwrap_or_else(|_| unreachable!("source iterator has N_COLS elements"))
-}
-
 #[cfg(test)]
 mod tests {
-	use binius_alloc::GlobalAllocator;
-	use binius_core::constraint_system::{AndConstraint, ConstraintSystem};
-	use binius_field::{Field, PackedGhash2x128b};
-	use binius_frontend::CircuitBuilder;
+	use binius_core::{
+		ValueTable, constraint_system::m4::ConstraintSystemM4, error::VerificationM4Error,
+	};
+	use binius_field::PackedGhash1x128b;
+	use binius_hash::StdHashSuite;
+	use binius_transcript::VerifierTranscript;
+	use binius_verifier::config::StdChallenger;
 
-	use super::{B128, ValueVec, Word, build_operation_columns, pack_witness};
+	use super::*;
+	use crate::test_utils::{Crc64ChipCircuit, crc64_chip_circuit, crc64_iso_reference};
 
-	/// A circuit of `n_gates` independent AND gates, its constraint system, and a valid witness.
+	type P = PackedGhash1x128b;
+
+	/// The rate every test proves at.
+	const LOG_INV_RATE: usize = 1;
+
+	/// The message the fixture absorbs, one chip call per word.
+	const MESSAGE: [u64; 4] = [0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210, 0, u64::MAX];
+
+	/// A message the fixture never absorbs.
 	///
-	/// One gate commits three words: two operands and the result.
-	/// So the committed trace grows with the gate count, giving the opening a realistic size.
-	fn and_gate_system(n_gates: usize) -> (ConstraintSystem, ValueVec) {
-		let builder = CircuitBuilder::new();
-		let wires: Vec<_> = (0..n_gates)
-			.map(|_| {
-				let x = builder.add_witness();
-				let y = builder.add_witness();
-				builder.force_commit(builder.band(x, y));
-				(x, y)
+	/// Every word differs from the absorbed one, so no instance of an honest run holds any of them.
+	const OTHER_MESSAGE: [u64; 4] = [0xdead_beef_dead_beef, 0xcafe_babe_cafe_babe, 1, 0];
+
+	/// Builds the composite fixture and an honest witness over the message it absorbs.
+	fn fixture() -> (Crc64ChipCircuit, ConstraintSystemM4, WitnessM4) {
+		let c = crc64_chip_circuit(MESSAGE.len());
+		let cs = c.circuit.to_constraint_system();
+		let witness = c
+			.circuit
+			.generate_witness(|filler| {
+				for (&wire, &word) in iter::zip(&c.input, &MESSAGE) {
+					filler[wire] = Word(word);
+				}
 			})
-			.collect();
-		let circuit = builder.build();
+			.unwrap();
 
-		let mut w = circuit.new_witness_filler();
-		for (i, &(x, y)) in wires.iter().enumerate() {
-			// Both operands are non-zero on every gate, so a zero row can only be padding.
-			w[x] = Word(0x0123_4567_89AB_CDEF | (i as u64) << 32 | 1);
-			w[y] = Word(0xFEDC_BA98_7654_3210 | (i as u64) | 1);
-		}
-		circuit.populate_wire_witness(&mut w).unwrap();
+		// The witness computes the right thing and satisfies the system, so a proof of it failing
+		// to verify below is the protocol's fault and not the fixture's.
+		let output = c.circuit.main.circuit.witness_index(c.output);
+		assert_eq!(witness.main[output], Word(crc64_iso_reference(&MESSAGE)));
+		witness.verify(&cs).unwrap();
 
-		let cs = circuit.constraint_system().clone();
-		cs.validate().unwrap();
-		(cs, w.into_value_vec())
+		(c, cs, witness)
 	}
 
-	/// The AND constraints of that circuit, and the same witness.
-	///
-	/// One gate yields one AND constraint, so the constraint count is `n_gates` exactly.
-	fn and_gate_witness(n_gates: usize) -> (Vec<AndConstraint>, ValueVec) {
-		let (cs, witness) = and_gate_system(n_gates);
-		assert_eq!(cs.n_and_constraints(), n_gates);
-		(cs.and_constraints, witness)
+	/// Proves `witness` against `cs` and returns the proof bytes.
+	fn prove(cs: &ConstraintSystemM4, witness: &WitnessM4) -> Vec<u8> {
+		let verifier = Verifier::setup(cs, LOG_INV_RATE).unwrap();
+		let prover = Prover::<P, StdHashSuite>::setup(&verifier);
+
+		let mut transcript = ProverTranscript::new(StdChallenger::default());
+		prover.prove(witness, &mut transcript).unwrap();
+		transcript.finalize()
 	}
 
-	/// The columns stop at the last constraint rather than rounding up to a power of two: the
-	/// reductions round the constraint axis up themselves and read the rows past a column's end as
-	/// zero.
+	/// Proves `witness` and checks that the argument accepts the statement it carries.
+	fn assert_the_argument_accepts(cs: &ConstraintSystemM4, witness: &WitnessM4) {
+		let proof = prove(cs, witness);
+		let verifier = Verifier::<StdHashSuite>::setup(cs, LOG_INV_RATE).unwrap();
+		let mut transcript = VerifierTranscript::new(StdChallenger::default(), proof);
+
+		// Chip calls being unconstrained is what makes accepting a false statement possible.
+		// An error here means they have become constrained, so a test built on this pins nothing
+		// any more and should assert rejection instead.
+		verifier
+			.verify(witness.main.inout(), &mut transcript)
+			.expect("chip calls are unconstrained, so a statement no instance attests to verifies");
+		transcript.finalize().expect("no trailing proof data");
+	}
+
 	#[test]
-	fn build_operation_columns_stops_at_the_last_constraint() {
-		let (constraints, witness) = and_gate_witness(3);
-		let columns = build_operation_columns::<AndConstraint, _, 3, 2>(
-			&constraints,
-			&witness,
-			&GlobalAllocator,
+	fn a_composite_proof_verifies() {
+		let (_, cs, witness) = fixture();
+		let proof = prove(&cs, &witness);
+
+		let verifier = Verifier::<StdHashSuite>::setup(&cs, LOG_INV_RATE).unwrap();
+		let mut transcript = VerifierTranscript::new(StdChallenger::default(), proof);
+		verifier
+			.verify(witness.main.inout(), &mut transcript)
+			.expect("a faithful composite proof verifies");
+		transcript.finalize().expect("no trailing proof data");
+	}
+
+	#[test]
+	fn setup_with_serialized_key_collections_proves_and_verifies() {
+		use binius_utils::DeserializeBytes;
+
+		let (_, cs, witness) = fixture();
+		let verifier = Verifier::<StdHashSuite>::setup(&cs, LOG_INV_RATE).unwrap();
+
+		let key_collections = build_key_collections(verifier.iop_verifier());
+		assert_eq!(key_collections.len(), 1 + cs.chips.len());
+
+		let mut buf = Vec::new();
+		key_collections.serialize(&mut buf).unwrap();
+		let deserialized_keys = Vec::<KeyCollection>::deserialize(buf.as_slice()).unwrap();
+
+		let prover =
+			Prover::<P, StdHashSuite>::setup_with_key_collections(&verifier, deserialized_keys);
+		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
+		prover.prove(&witness, &mut prover_transcript).unwrap();
+
+		let mut verifier_transcript = prover_transcript.into_verifier();
+		verifier
+			.verify(witness.main.inout(), &mut verifier_transcript)
+			.expect("proof built from deserialized key collections verifies");
+		verifier_transcript.finalize().unwrap();
+	}
+
+	#[test]
+	fn the_prover_mirrors_the_verifier_sub_system_for_sub_system() {
+		let (_, cs, _) = fixture();
+		let verifier = Verifier::<StdHashSuite>::setup(&cs, LOG_INV_RATE).unwrap();
+		let prover = Prover::<P, StdHashSuite>::setup(&verifier);
+
+		assert_eq!(prover.iop_prover().chips().len(), cs.chips.len());
+	}
+
+	#[test]
+	fn a_proof_is_rejected_against_another_statement() {
+		let (_, cs, witness) = fixture();
+		let proof = prove(&cs, &witness);
+
+		// Mutation: one inout word of the statement differs from the one proved.
+		let mut inout = witness.main.inout().to_vec();
+		inout[0] = Word(inout[0].as_u64() ^ 1);
+
+		let verifier = Verifier::<StdHashSuite>::setup(&cs, LOG_INV_RATE).unwrap();
+		let mut transcript = VerifierTranscript::new(StdChallenger::default(), proof);
+		assert!(
+			verifier.verify(&inout, &mut transcript).is_err(),
+			"a proof of one statement must not verify against another"
+		);
+	}
+
+	#[test]
+	fn a_chip_instance_that_breaks_its_constraints_is_rejected() {
+		let (_, cs, mut witness) = fixture();
+
+		// Mutation: flip a bit of the chip's committed table, so one instance no longer satisfies
+		// the chip's constraints. Nothing about main changes, so only the chip's sub-proof can
+		// catch this — which is the point of the test.
+		let table = &witness.tables[0];
+		let mut words = table.as_words().to_vec();
+		words[0] = Word(words[0].as_u64() ^ 1);
+		witness.tables[0] =
+			ValueTable::from_hidden_words(table.layout().clone(), table.log_instances(), words);
+
+		let proof = prove(&cs, &witness);
+
+		let verifier = Verifier::<StdHashSuite>::setup(&cs, LOG_INV_RATE).unwrap();
+		let mut transcript = VerifierTranscript::new(StdChallenger::default(), proof);
+		assert!(
+			verifier
+				.verify(witness.main.inout(), &mut transcript)
+				.is_err(),
+			"a chip instance that breaks the chip's constraints must not verify"
+		);
+	}
+
+	#[test]
+	fn a_composite_proof_does_not_bind_the_message_a_statement_names() {
+		// A composite proof establishes two things: main's constraints hold, and every committed
+		// instance satisfies the chip it belongs to.
+		// It does not establish that an instance is the one a call asked for.
+		//
+		// This fixture makes the difference visible, because main constrains almost nothing:
+		//
+		//     main       : 1 linear constraint, 0 AND constraints, 4 chip calls
+		//     constraint : last state ^ final XOR constant ^ digest = 0
+		//     call i     : (state before word i, word i, state after word i)
+		//
+		// Main takes every state from a hint rather than computing it, so the message words reach
+		// the CRC through the calls alone and appear in no constraint at all.
+		let (c, cs, mut forged) = fixture();
+		let slot = |wire| c.circuit.main.circuit.witness_index(wire);
+
+		// Mutation: overwrite the message words, leaving every state and every instance alone.
+		//
+		//     statement   : the words of one message, the digest of another
+		//     instance #0 : holds the word that was absorbed
+		//     call #0     : passes the word that replaced it
+		for (&wire, &word) in iter::zip(&c.input, &OTHER_MESSAGE) {
+			forged.main[slot(wire)] = Word(word);
+		}
+
+		// The digest still belongs to the absorbed message, so the statement is now false.
+		assert_ne!(
+			forged.main[slot(c.output)],
+			Word(crc64_iso_reference(&OTHER_MESSAGE)),
+			"the restated statement must be false, or this test pins nothing"
 		);
 
-		// Three rows, not the four the reduction runs over. The fixture makes every operand
-		// non-zero, so a surviving padding row would show up as a zero tail.
-		for column in &columns {
-			assert_eq!(column.len(), 3);
-			assert!(column.iter().all(|&word| word != Word::ZERO));
-		}
+		// Walking call to instance catches it on the first word the two disagree on, which is the
+		// callee's second inout value: the message word it absorbs.
+		let err = forged.verify(&cs).unwrap_err();
+		assert!(
+			matches!(
+				err,
+				VerificationM4Error::CallMismatch {
+					chip_id: 0,
+					row: 0,
+					caller: None,
+					call_index: 0,
+					word: 1,
+					passed,
+					served,
+				} if passed == OTHER_MESSAGE[0] && served == MESSAGE[0]
+			),
+			"{err}"
+		);
+
+		assert_the_argument_accepts(&cs, &forged);
 	}
 
-	/// An empty constraint set still yields one all-zero row: the verifier reads
-	/// `log_and_constraints() == None` as zero constraint variables, which is one row, and the
-	/// BitAnd check has no skip branch.
 	#[test]
-	fn build_operation_columns_gives_an_empty_set_one_zero_row() {
-		let (_, witness) = and_gate_witness(1);
-		let columns =
-			build_operation_columns::<AndConstraint, _, 3, 2>(&[], &witness, &GlobalAllocator);
+	fn a_composite_proof_does_not_bind_the_digest_a_statement_claims() {
+		// The register states are as free as the message words: main takes them from hints too, and
+		// the only constraint holding any of them is the output XOR on the last one.
+		//
+		//     last state ^ final XOR constant ^ digest = 0
+		//
+		// That is linear in both words, so shifting the two by one delta keeps it satisfied.
+		// The digest is therefore free to be anything at all, not merely another run's.
+		let (c, cs, mut forged) = fixture();
+		let slot = |wire| c.circuit.main.circuit.witness_index(wire);
 
-		for column in &columns {
-			assert_eq!(column.len(), 1);
-			assert_eq!(column[0], Word::ZERO);
-		}
-	}
+		// Mutation: shift the last state and the digest by the same delta.
+		// Every instance is left alone, so the only call that stops matching is the last one.
+		const DELTA: u64 = 0xdead_beef_dead_beef;
+		let honest_state = forged.main[slot(c.last_state)].as_u64();
+		let honest_digest = forged.main[slot(c.output)].as_u64();
+		forged.main[slot(c.last_state)] = Word(honest_state ^ DELTA);
+		forged.main[slot(c.output)] = Word(honest_digest ^ DELTA);
 
-	/// The packing `pack_witness` is specified to produce: consecutive little-endian B128 elements
-	/// (low word in bits 0..64, high word in bits 64..128), a final unpaired word in the low half,
-	/// then zero padding up to `n_elems`.
-	fn expected_scalars(words: &[Word], n_elems: usize) -> Vec<B128> {
-		let mut scalars = vec![B128::ZERO; n_elems];
-		for (elem, pair) in scalars.iter_mut().zip(words.chunks(2)) {
-			let lo = pair[0].0 as u128;
-			let hi = pair.get(1).map_or(0, |w| w.0 as u128);
-			*elem = B128::new((hi << 64) | lo);
-		}
-		scalars
-	}
+		// The claimed digest is no longer the one the absorbed message hashes to.
+		assert_ne!(
+			forged.main[slot(c.output)],
+			Word(crc64_iso_reference(&MESSAGE)),
+			"the claimed digest must be false, or this test pins nothing"
+		);
 
-	/// Regression test for BINIUS-173: with `P::WIDTH = 2`, a witness of 7 words has 3 word-pairs
-	/// (not a multiple of the packing width) plus a trailing unpaired word. The buggy code
-	/// zero-padded the final partial `P` chunk and then pushed the unpaired word as a *separate*
-	/// element, shifting the last real scalar by one position.
-	#[test]
-	fn test_pack_witness_unaligned_pair_count_with_remainder() {
-		type P = PackedGhash2x128b;
-		assert_eq!(P::WIDTH, 2, "this test is meaningful only when the packing width is 2");
+		// The last of the four calls is where it shows: its third inout value is the state the call
+		// asks for, and the instance serving it still holds the honest one.
+		let err = forged.verify(&cs).unwrap_err();
+		assert!(
+			matches!(
+				err,
+				VerificationM4Error::CallMismatch {
+					chip_id: 0,
+					row: 3,
+					caller: None,
+					call_index: 3,
+					word: 2,
+					passed,
+					served,
+				} if passed == honest_state ^ DELTA && served == honest_state
+			),
+			"{err}"
+		);
 
-		let words: Vec<Word> = (1..=7u64).map(Word).collect();
-		let log_witness_elems = 3; // 8 field elements: 4 real, 4 zero-padding.
-
-		let packed = pack_witness::<P, _>(&GlobalAllocator, log_witness_elems, &words).unwrap();
-		let got: Vec<B128> = packed.iter_scalars().collect();
-
-		assert_eq!(got, expected_scalars(&words, 1 << log_witness_elems));
-	}
-
-	/// Covers every residue of the word count around the `2 * P::WIDTH` boundary (aligned and
-	/// unaligned, with and without a trailing word) plus a few larger sizes.
-	#[test]
-	fn test_pack_witness_various_lengths() {
-		type P = PackedGhash2x128b;
-
-		for n_words in [1usize, 2, 3, 4, 5, 6, 7, 8, 9, 13, 17] {
-			let words: Vec<Word> = (0..n_words as u64).map(|i| Word(i + 100)).collect();
-			let n_elems = n_words.div_ceil(2);
-			// Round up to a power of two, and to at least one full packed element.
-			let log_witness_elems = n_elems.max(P::WIDTH).next_power_of_two().ilog2() as usize;
-
-			let packed = pack_witness::<P, _>(&GlobalAllocator, log_witness_elems, &words).unwrap();
-			let got: Vec<B128> = packed.iter_scalars().collect();
-
-			assert_eq!(
-				got,
-				expected_scalars(&words, 1 << log_witness_elems),
-				"n_words = {n_words}"
-			);
-		}
+		assert_the_argument_accepts(&cs, &forged);
 	}
 }

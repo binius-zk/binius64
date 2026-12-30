@@ -31,11 +31,11 @@ use binius_core::word::Word;
 use binius_field::arch::OptimalPackedB128;
 use binius_frontend::{Circuit, CircuitBuilder, CircuitM4, CircuitStat, Wire};
 use binius_hash::StdHashSuite;
-use binius_prover::ProverM4;
+use binius_prover::Prover;
 use binius_recursion::{Discharge, RecursiveCircuit};
 use binius_transcript::ProverTranscript;
 use binius_verifier::{
-	SECURITY_BITS, VerifierM4, config::StdChallenger, fri::calculate_n_test_queries,
+	SECURITY_BITS, Verifier, config::StdChallenger, fri::calculate_n_test_queries,
 };
 
 /// How many rates one sweep covers.
@@ -119,8 +119,8 @@ fn price(n_words: usize, log_inv_rate: usize) -> Priced {
 		})
 		.unwrap();
 
-	let verifier = VerifierM4::<StdHashSuite>::setup(&cs, log_inv_rate).unwrap();
-	let prover = ProverM4::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
+	let verifier = Verifier::<StdHashSuite>::setup(&cs, log_inv_rate).unwrap();
+	let prover = Prover::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
 	let mut transcript = ProverTranscript::new(StdChallenger::default());
 	prover.prove(&witness, &mut transcript).unwrap();
 	let proof_bytes = transcript.finalize().len();

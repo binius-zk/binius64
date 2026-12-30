@@ -12,9 +12,9 @@ use binius_circuits::{fixed_byte_vec::ByteVec, sha256::sha256_varlen};
 use binius_core::word::Word;
 use binius_frontend::CircuitBuilder;
 use binius_hash::StdHashSuite;
-use binius_prover::{OptimalPackedB128, ProverM4};
+use binius_prover::{OptimalPackedB128, Prover};
 use binius_transcript::{ProverTranscript, VerifierTranscript};
-use binius_verifier::{VerifierM4, config::StdChallenger};
+use binius_verifier::{Verifier, config::StdChallenger};
 use sha2::{Digest, Sha256 as StdSha256};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -57,8 +57,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	println!("✓ the wire values you populated satisfy the circuit's constraints");
 
-	let verifier = VerifierM4::<StdHashSuite>::setup(&cs, 1)?;
-	let prover = ProverM4::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
+	let verifier = Verifier::<StdHashSuite>::setup(&cs, 1)?;
+	let prover = Prover::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
 
 	let challenger = StdChallenger::default();
 	let mut prover_transcript = ProverTranscript::new(challenger.clone());

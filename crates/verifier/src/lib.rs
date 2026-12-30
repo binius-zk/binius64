@@ -1,24 +1,33 @@
 // Copyright 2025 Irreducible Inc.
 // Copyright 2026 The Binius Developers
 
-//! High-level proof verification for Binius64 constraint systems.
+//! High-level proof verification for composite Binius64 constraint systems.
 //!
-//! This crate provides the main [`Verifier`] struct for verifying zero-knowledge proofs
-//! that a witness satisfies a constraint system. It is the verifier-side counterpart to
-//! `binius_prover`.
+//! A composite Binius64 system pairs a **main chip**, proven once against a public statement, with
+//! zero or more **numbered chips**, each proven data-parallel over a power-of-two batch of
+//! instances whose inout values are committed alongside the private witness. Every sub-proof runs
+//! on one BaseFold channel and one Fiat-Shamir transcript, sharing a single combined FRI opening.
+//!
+//! Use [`Verifier`] / [`IOPVerifier`] for transparent proofs, or [`zk_config::ZKVerifier`] for
+//! zero-knowledge proofs wrapped in Iron Spartan. Note that chip calls are not yet constrained in
+//! the proof — see [`IOPVerifier`] for what a composite proof does and does not establish.
 //!
 //! # When to use this crate
 //!
-//! Use this crate when you have a constraint system and a proof, and need to verify
-//! that the proof is valid. The verifier does not need access to the witness.
+//! Use this crate when you have a composite constraint system and a proof, and need to verify that
+//! the proof is valid. The verifier does not need access to the witness.
 //!
 //! # Key types
 //!
-//! - [`Verifier`] - Main verification interface; call [`Verifier::setup`] with a constraint system,
-//!   then [`Verifier::verify`] with a proof and public inputs
-//! - [`IOPVerifier`] - Core IOP verification logic, independent of the compilation strategy
-//! - [`ChipVerifier`] - Verifies a batch of instances of one circuit
-//! - [`VerifierM4`] - Verifies a composite system: a main chip and the chips it calls
+//! - [`Verifier`] - Main transparent verification interface; call [`Verifier::setup`] with a
+//!   composite constraint system, then [`Verifier::verify`] with public inputs and a transcript
+//! - [`IOPVerifier`] - Core composite IOP verification logic, independent of the compilation
+//!   strategy
+//! - [`MainIOPVerifier`] - Main-chip IOP sub-verifier held by [`IOPVerifier::main`]
+//! - [`ChipVerifier`] / [`ChipIOPVerifier`] - Standalone batched single-chip verification entry
+//!   point (used for single-chip benchmarks and tests) and the chip sub-verifier held by
+//!   [`IOPVerifier::chips`]
+//! - [`zk_config::ZKVerifier`] - Zero-knowledge verifier wrapping [`IOPVerifier`] with Iron Spartan
 //! - [`Error`] - Error type returned when proof verification fails
 //!
 //! # Design philosophy
@@ -31,15 +40,15 @@
 //!
 //! - `binius_prover` - Proving counterpart
 //! - `binius_core` - Constraint system definitions
-//! - `binius_spartan_verifier` - Spartan-based verification (alternative backend)
+//! - `binius_spartan_verifier` - Spartan-based verification (alternative backend and ZK wrapper)
 
 #![warn(rustdoc::missing_crate_level_docs)]
 
 mod chip;
 mod commit;
-mod composite;
 pub mod config;
 mod error;
+mod main_chip;
 pub mod protocols;
 pub mod reduction;
 pub mod ring_switch;
@@ -52,6 +61,6 @@ pub use binius_iop::{fri, merkle_tree};
 pub use binius_transcript as transcript;
 pub use chip::{ChipIOPVerifier, ChipVerifier};
 pub use commit::BatchCommitLayout;
-pub use composite::{IOPVerifierM4, VerifierM4};
 pub use error::*;
-pub use verify::*;
+pub use main_chip::MainIOPVerifier;
+pub use verify::{IOPVerifier, SECURITY_BITS, Verifier};

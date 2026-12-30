@@ -41,7 +41,7 @@ pub use witness::OperandColumns;
 /// The multithreaded additive NTT used to encode the committed codeword.
 pub(crate) type ProverNtt = NeighborsLastMultiThread<GaoMateerPreExpanded<B128>>;
 
-/// IOP prover for the M4 constraint reduction of a particular constraint system.
+/// IOP prover for the data-parallel chip constraint reduction of a particular constraint system.
 ///
 /// This struct encapsulates the constraint system and the pre-computed shift keys, providing the
 /// core proving logic independent of the specific IOP compilation strategy. Most users should use
@@ -63,7 +63,7 @@ pub(crate) type ProverNtt = NeighborsLastMultiThread<GaoMateerPreExpanded<B128>>
 /// So the ring-switch opens the trace at `r_j || r_rho || r_y`, matching the reduced claim.
 ///
 /// Whether the trace oracle is masked depends on the channel: transparent under [`ChipProver`] and
-/// [`ProverM4`](crate::ProverM4), zero-knowledge under [`ZKProver`](crate::zk_config::ZKProver).
+/// [`Prover`](crate::Prover), zero-knowledge under [`ZKProver`](crate::zk_config::ZKProver).
 ///
 /// With IMUL constraints the reduction commits one further oracle: the IntMul logup* pushforward.
 /// The IntMul check queues that oracle's opening itself.
@@ -285,7 +285,7 @@ impl ChipIOPProver {
 	}
 }
 
-/// Proves the data-parallel M4 statement for a batch of `2^log_instances` circuit instances.
+/// Proves the data-parallel chip statement for a batch of `2^log_instances` circuit instances.
 ///
 /// One-time setup builds the shift keys and the BaseFold prover, reusing the verifier's parameters.
 /// A later proving call commits a witness table and proves it satisfies every AND constraint.

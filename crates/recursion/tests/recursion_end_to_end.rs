@@ -34,10 +34,10 @@ use binius_frontend::{
 	hints::Hint,
 };
 use binius_hash::StdHashSuite;
-use binius_prover::ProverM4;
+use binius_prover::Prover;
 use binius_recursion::{Discharge, Error, RecursiveCircuit};
 use binius_transcript::{ProverTranscript, VerifierTranscript};
-use binius_verifier::{VerifierM4, config::StdChallenger};
+use binius_verifier::{Verifier, config::StdChallenger};
 
 const LOG_INV_RATE: usize = 1;
 const N_INPUT_WORDS: usize = 4;
@@ -163,7 +163,7 @@ fn crc64_chip_circuit(n_words: usize) -> Crc64Chip {
 
 /// One statement, proved once, for the recursion pipeline to consume.
 struct Proved {
-	verifier: VerifierM4<StdHashSuite>,
+	verifier: Verifier<StdHashSuite>,
 	witness: WitnessM4,
 	proof: Vec<u8>,
 }
@@ -183,8 +183,8 @@ fn single_cs(circuit: &Circuit) -> ConstraintSystemM4 {
 ///
 /// A proof that fails here would make every recursion failure below ambiguous.
 fn prove_m4(cs: &ConstraintSystemM4, witness: WitnessM4) -> Proved {
-	let verifier = VerifierM4::<StdHashSuite>::setup(cs, LOG_INV_RATE).unwrap();
-	let prover = ProverM4::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
+	let verifier = Verifier::<StdHashSuite>::setup(cs, LOG_INV_RATE).unwrap();
+	let prover = Prover::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
 
 	let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 	prover.prove(&witness, &mut prover_transcript).unwrap();
@@ -335,7 +335,7 @@ fn deferring_shrinks_a_level_by_the_cost_of_the_level_below() {
 
 		// Depth 2 reads only depth 1's *shape*, so depth 1 need not be proved to measure this.
 		let verifier1 =
-			VerifierM4::<StdHashSuite>::setup(&single_cs(depth1.circuit()), LOG_INV_RATE).unwrap();
+			Verifier::<StdHashSuite>::setup(&single_cs(depth1.circuit()), LOG_INV_RATE).unwrap();
 		let depth2 = RecursiveCircuit::build_with(verifier1, discharge).unwrap();
 		let rows2 = rows(&CircuitStat::collect(depth2.circuit()));
 
