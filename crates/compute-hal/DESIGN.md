@@ -6,58 +6,59 @@ Ops return `Self::Future<'a, T>` (a description of work). `join`, `join_all` and
 only, not a replayable command buffer (a `then` closure needs the real result to continue).
 
 Columns are owned by the host and borrowed by futures: read-only ops take `FieldSlice<'a>`,
-`fold_highest_var` takes `&'a mut Column<..>` (composed with `join_all` across columns), and
-`fold_pair_map_reduce(cols, Option<r>, Option<eq_point>, kernel)` takes `&'a mut [Column<..>]`
-(owned or lent), mirroring the real prover's `map_reduce_with_fold`.
+consuming single-column ops (`fold_highest_var`, `to_host`) take `Column<FieldVec, FieldSlice<'a>>`
+by value, and `fold_pair_map_reduce(cols, Option<r>, Option<eq_point>, compositions)` takes
+`&'a mut [Column<..>]` (owned or lent) plus a slice of `BoundComposition`s, mirroring the real
+prover's `map_reduce_with_fold`.
 
 ## Files
 
-- `lib.rs`: `Compute` trait, `Column`, `Composition` enum, `PairKernel` trait + tuple/`Vec` impls
-- `scalar.rs`: scalar reference helpers shared by backends
-- `mlecheck.rs`: `ComputeMleCheckProver`, `Pick`, `quadratic`, `multilinear_eval`
-- `sumcheck.rs`: `prove`, `RoundKernel`, `interpolate`
-- `reference.rs` / `simd.rs` / `fake.rs`: backends
+- `lib.rs`: `Compute` trait, `Column`, `Composition` enum, `BoundComposition`
+- `mlecheck.rs`: `ComputeMleCheckProver`
+- `sumcheck.rs`: `prove`, `read_folded`
+- `reference.rs`: `ReferenceCompute` and shared scalar reference helpers
+- `simd.rs` / `fake.rs`: SIMD and simulated-device backends
 - `tests.rs` / `tests/mlecheck.rs` / `benches/mlecheck.rs`: tests and criterion bench
 
 ## API
 
 ```rust
-pub enum Composition { Identity, BivariateProduct, MulConstraint, FracAddNumerator, EqMulConstraint }
-
-#[auto_impl(&)]
-pub trait PairKernel<F: Field>: Send + Sync {
-	fn n_in(&self) -> usize; fn n_out(&self) -> usize; fn scratch(&self) -> usize;
-	fn map<T: FieldOps<Scalar = F> + Mul<F, Output = T>>(&self, lo: &[T], hi: &[T], scratch: &mut [T], out: &mut [T]);
-}
+pub enum Composition { Identity, BivariateProduct, MulConstraint, FracAddNumerator }
+pub struct BoundComposition { pub composition: Composition, pub cols: Vec<usize> }
 pub enum Column<V, S> { Owned(V), Borrowed(S) }   // Borrowed: read in place, folded into a fresh Owned
+
+fn to_host<'a>(&self, v: Column<FieldVec, FieldSlice<'a>>) -> Future<'a, Vec<F>>;
 fn evaluate_multilinear<'a>(&self, mle: FieldSlice<'a>, point: &'a [F]) -> Future<'a, F>;
 fn fold_words<'a>(&self, words: WordSlice<'a>, weights: &[F; Word::BITS]) -> Future<'a, FieldVec>;
-fn fold_highest_var<'a, 's: 'a>(&self, col: &'a mut Column<..>, r: F) -> Future<'a, &'a mut Column<..>>;
-fn fold_pair_map_reduce<'a, 's: 'a, K: PairKernel<F> + 'a>(&self, cols: &'a mut [Column<FieldVec, FieldSlice<'s>>],
-	r: Option<F>, eq_point: Option<&'a [F]>, kernel: K) -> Future<'a, Vec<F>>;
+fn fold_highest_var<'a>(&self, col: Column<FieldVec, FieldSlice<'a>>, r: F) -> Future<'a, FieldVec>;
+fn fold_pair_map_reduce<'a, 's: 'a>(&self, cols: &'a mut [Column<FieldVec, FieldSlice<'s>>],
+	r: Option<F>, eq_point: Option<&'a [F]>, compositions: &'a [BoundComposition]) -> Future<'a, Vec<Vec<F>>>;
 ```
 
-`out[j] = sum_i eq(eq_point, i) * kernel(lo_i, hi_i)[j]` over the halved hypercube (bit `k` of `i` pairs with
-`eq_point[k]`, like `eq_ind_partial_eval`); no eq when `None`. All columns must have equal `log_len`.
+For each `BoundComposition`, `out[k][j] = sum_i eq(eq_point, i) * eval_j(lo_i, hi_i)` over the halved
+hypercube (bit `k` of `i` pairs with `eq_point[k]`, like `eq_ind_partial_eval`); no eq when `None`.
+All columns must have equal `log_len`.
 
 - **Eq behind the backend.** Reference/Fake materialize the tensor. SIMD copies `SharedMleCheckProver::execute`:
   eq over the low `chunk_vars` (12) coordinates only, a rayon bisection tree over chunks, and a level-aware
   combine `lo + z (hi - lo)` with `z = eq_point[level]`. The driver passes `point[..n - 1 - round]`.
-- **Wide accumulation** (SIMD, eq path): per chunk `P::wide_mul(kernel_out, eq)` summed in `<P as WideMul>::Output`,
-  one `P::reduce` per chunk. `PairKernel` stays in plain `T`; the unweighted path sums plain `P`s.
-- **Point at infinity.** `RoundKernel` outputs `R(1), R(inf), R(b_1), ..., R(b_{d-2})` (or just `R(1)` for
-  degree 1): `R(1) = comp(hi)`, `R(inf) = eval_infinity(lo + hi)`. The host subtracts `R(inf) X^d` and
-  Lagrange-interpolates the rest, so any degree works (`RoundEvals` handles `D <= 2` only, so the local
-  `interpolate` stays).
-- **Multiple kernels, one pass.** `PairKernel` is implemented for `(A, B)` and `Vec<K>`: outputs concatenated. Every kernel sees ALL columns and picks its own by index (`Pick`). With `Composition` as a closed enum, `RoundKernel` is a single concrete `Copy` type, so mixed degree-1 and degree-2 claims fit in one `Vec<Pick<RoundKernel>>`. An empty `Vec` constrains nothing (`n_in` 0), so `(quad, vec![])` is a valid kernel.
+- **Monomorphized SIMD chunk evaluators with wide accumulation.** `SimdCompute` dispatches once per chunk on
+  `Composition` into monomorphized inner loops (`eval_identity_eq`, `eval_quadratic_eq<P, N>`) mirroring
+  `MultilinearEvalEvaluator` and `QuadraticMleEvaluator`: per chunk `P::wide_mul(comp_out, eq)` is accumulated
+  in `<P as WideMul>::Output` registers and reduced once per chunk.
+- **Point at infinity and interpolation.** Degree-1 compositions emit `[R(1)]` and degree-2 compositions emit
+  `[R(1), R(inf)]`, interpolated directly via `binius_ip_prover::sumcheck::round_evals::RoundEvals`.
+- **Multiple compositions, one pass.** Pass `&[BoundComposition]` to `fold_pair_map_reduce`; each entry pairs a
+  `Composition` enum variant with its column indices, so mixed degree-1 and degree-2 claims share one pass with
+  no trait-object or kernel-trait abstraction on `Compute`.
 
 ## The drivers protocol authors write
 
 Plain sumcheck round: one op, one sync, nothing to thread.
 
 ```rust
-let round = compute.fold_pair_map_reduce(&mut cols, challenges.last().copied(), None, kernel);
-let evals = compute.exec(round);
+let round = compute.fold_pair_map_reduce(&mut cols, challenges.last().copied(), None, &bound);
+let [evals] = compute.exec(round).try_into().unwrap();
 ```
 
 Gruen-factored MLE-check round (inside `ComputeMleCheckProver::execute`, verified by `binius_ip::mlecheck::verify`):
@@ -65,8 +66,8 @@ the same single op with `eq_point`, so the round is one launch and one sync, lik
 
 ```rust
 let eq_point = &point[..n_vars - 1 - round];
-let evals = compute.exec(compute.fold_pair_map_reduce(&mut cols, last_r, Some(eq_point), &kernel));
-// R'(0) = (claim - alpha R'(1)) / (1 - alpha); interpolate per claim; the driver sends and samples r
+let evals = compute.exec(compute.fold_pair_map_reduce(&mut cols, last_r, Some(eq_point), &compositions));
+// Interpolate each claim via RoundEvals::interpolate_eq; the driver sends and samples r
 ```
 
 ## The port: `mlecheck::ComputeMleCheckProver`
@@ -78,11 +79,11 @@ Implements `binius_ip_prover::sumcheck::common::MleCheckProver<F>` exactly, so `
 | real | here |
 |---|---|
 | `MleStore` columns | `Vec<Column<FieldVec, FieldSlice<'a>>>`, owned or lent |
-| `EvaluatorGroup` + evaluators | one `PairKernel` (tuple/`Vec` composition) + `claims: Vec<(F, degree)>` |
-| `QuadraticMleEvaluator` | `quadratic(comp, n_in, cols)` = `Pick<RoundKernel>`, `comp.degree()` slots |
-| `MultilinearEvalEvaluator` | `multilinear_eval(n_in, col)` = `Pick<RoundKernel>` (`Composition::Identity`), 1 slot |
+| `EvaluatorGroup` + evaluators | `Vec<(F, BoundComposition)>` |
+| `QuadraticMleEvaluator` | `BoundComposition::mul_constraint` / `bivariate_product` / `frac_add_numerator`, 2 slots |
+| `MultilinearEvalEvaluator` | `BoundComposition::identity(col)`, 1 slot |
 | `RoundState`, `buffered_challenge` | the same `RoundState`; `challenge: Option<F>` applied by the next fused op |
-| `interpolate_eq` | local: degree 1 is `[y0, y1 - y0]`; degree >= 2 reuses `round_coeffs` (same as `RoundEvals` at 2) |
+| `interpolate_eq` | `binius_ip_prover::sumcheck::round_evals::RoundEvals::interpolate_eq` |
 
 `execute` = one `exec`; `fold` = bookkeeping only; `finish` = one `exec` (fold + read of the one-element columns).
 
@@ -118,12 +119,11 @@ produced by its input future is pending (`inner_product`, `evaluate_multilinear`
 | sumcheck | execs | launches per round exec | final exec launches | hidden | d2h elems | h2d elems |
 |---|---|---|---|---|---|---|
 | bivariate product (deg 2) | 11 | 1 (every round) | 2 | 0 | 22 | 2048 |
-| eq as a column (deg 3) | 13 (2 setup) | 1 | 4 | 0 | 2082 | 3072 |
 | Gruen mle-check (deg 2) | 11 | 1 (every round) | 3 | 0 | 23 | 3072 |
 | port: quadratic + 3 evals, one lent column | 11 | 1 (every round, incl. the borrowed fold) | 3 | 0 | 53 | 3072 |
 
-Per round the host receives `DEGREE` scalars (`n_out` for the port); the eq-column run's 2082 is the setup
-round trip of `c = a*b`. `fake_device_counts_hidden_sync` shows the hidden-sync counter firing.
+Per round the host receives `sum(comp.degree())` scalars. `fake_device_counts_hidden_sync` shows the
+hidden-sync counter firing.
 
 ## What laziness buys when Fiat-Shamir forces a sync per round: little
 
@@ -135,8 +135,11 @@ handles for free on a device (over a device scalar it is a hidden sync, counted)
 
 `a * b - c` Gruen MLE-check, `OptimalPackedB128`, bench profile (thin LTO), no extra RUSTFLAGS (as the existing
 benches). `ip_prover` is `SharedMleCheckProver` + `QuadraticMleEvaluator` (BufferPool); `hal_simd` is
-`ComputeMleCheckProver` (`quadratic` kernel) on `SimdCompute`, both through `prove_single_mlecheck`.
+`ComputeMleCheckProver` on `SimdCompute`, both through `prove_single_mlecheck`.
 Median of criterion's estimate, same transcript type.
+
+The numbers below are historical measurements from the earlier `PairKernel`/`Pick` prototype before
+switching `SimdCompute` to monomorphized per-`Composition` chunk loops:
 
 | n_vars | ip_prover | hal_simd | ratio |
 |---|---|---|---|
@@ -146,21 +149,18 @@ Median of criterion's estimate, same transcript type.
 
 Before fusing the fold into the map: 1.54x / 1.28x / 1.12x (16.4 / 80.8 / 246.7 ms).
 
-The port costs about nothing over the old driver (15.8 / 79.8 / 242.5 ms before): `Pick` copies the selected pair
-into scratch per element, below noise.
-
 The fold is fused into the map's read as in `MleStore::map_reduce_with_fold` (`fold_pair_map_reduce_fused`): each
 column is a deferred `[lo, hi]` pair of segments split alongside the chunk tree, folded in place (owned, then truncated)
 or into a fresh buffer (borrowed, which becomes owned). Chunking matches the real prover (`MAX_CHUNK_VARS = 12`,
 `chunk_vars = (n - 1).min(12.max(LOG_WIDTH))`, rayon bisection, one accumulator Vec per chunk). It fell back to
-fold-then-map below `LOG_WIDTH`. That one change bought the whole gain. The residual 3-4% is likely the per-element
-`Pick` copy and kernel gather, not profiled.
+fold-then-map below `LOG_WIDTH`. That one change bought the whole gain; replacing `PairKernel`/`Pick` with
+monomorphized chunk evaluators further removes per-element scratch copies and column gather.
 
 ## Pain points
 
 1. **GAT early/late lifetime binding (E0195):** `where Self: 'a` on every op taking a `FieldSlice<'a>`.
 2. **`evaluate_multilinear` stays a required op:** the `then` closure owns the eq tensor, so no slice of it outlives it.
-3. `then` is a host closure ("does not read data" is a convention); closures must be `Send`, so kernels are `Sync`.
+3. `then` is a host closure ("does not read data" is a convention); closures must be `Send`.
 
 ## Deviations from the spec
 
@@ -174,8 +174,7 @@ fold-then-map below `LOG_WIDTH`. That one change bought the whole gain. The resi
 
 - `Column::SplitHalf` is not ported: a third `Column` variant and a half-view in every backend, over 30 lines.
 - `into_shared_sumcheck`, `add_evaluator`, `store_mut` (growing the store after construction) are not ported.
-- Per-pair gather in `Pick`; eq chunk rebuilt per round. The fused fold needs `eq_point`; without it fold and map are two passes.
-- Multi-kernel is static; `SharedSumcheckProver`'s heterogeneous `Vec<Box<dyn ..>>` needs nesting. `InfCube` is not covered.
+- Eq chunk rebuilt per round. The fused fold needs `eq_point`; without it fold and map are two passes.
+- `InfCube` is not covered.
 - `SimdCompute<P, A: Allocator>` should use `BufferPool`; buffers are plain `Vec`s now.
-- Traced constants are baked into the graph (per-proof batching coefficients would recompile CUDA kernels).
 - Bespoke ops (shift, univariate skip, intmul switchover, sparse-dense) and Merkle/FRI memory are not modelled.

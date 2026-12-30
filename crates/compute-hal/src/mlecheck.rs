@@ -3,123 +3,53 @@
 //! A drop-in [`MleCheckProver`] on [`Compute`]: the port of `SharedMleCheckProver`.
 //!
 //! The real prover owns an `MleStore` of columns and one evaluator per claim. Here the columns are
-//! [`Column`]s on a backend and the evaluators are [`PairKernel`]s that share one pass:
-//! [`quadratic`] ports `QuadraticMleEvaluator` and [`multilinear_eval`] ports
-//! `MultilinearEvalEvaluator`. Compose them statically, e.g. `(quadratic(..), vec_of_evals)`.
+//! [`Column`]s on a backend and the evaluators are [`BoundComposition`]s sharing one pass of
+//! [`Compute::fold_pair_map_reduce`].
 //!
 //! Each round is one [`Compute::fold_pair_map_reduce`] and one [`Compute::exec`]. Like the real
 //! prover, [`MleCheckProver::fold`] only records the challenge; the next `execute` (or `finish`)
 //! applies it inside that fused op. The eq weights are the backend's business (`eq_point`).
 
-use std::{iter, ops::Mul};
+use std::iter;
 
-use binius_field::{BinaryField, Field, FieldOps};
+use binius_field::BinaryField;
 use binius_ip::sumcheck::RoundCoeffs;
-use binius_ip_prover::sumcheck::{common::MleCheckProver, round_state::RoundState};
-
-use crate::{
-	Column, Composition, Compute, PairKernel,
-	sumcheck::{RoundKernel, read_folded, round_coeffs},
+use binius_ip_prover::sumcheck::{
+	common::MleCheckProver, round_evals::RoundEvals, round_state::RoundState,
 };
 
-/// Feeds columns `cols` of the pass (which has `n_in` columns) to `inner`, so claims over different
-/// columns of one store can share a pass.
-#[derive(Clone, Debug)]
-pub struct Pick<K> {
-	n_in: usize,
-	cols: Vec<usize>,
-	inner: K,
-}
-
-impl<F: Field, K: PairKernel<F>> PairKernel<F> for Pick<K> {
-	fn n_in(&self) -> usize {
-		self.n_in
-	}
-	fn n_out(&self) -> usize {
-		self.inner.n_out()
-	}
-	fn scratch(&self) -> usize {
-		2 * self.cols.len() + self.inner.scratch()
-	}
-
-	fn map<T: FieldOps<Scalar = F> + Mul<F, Output = T>>(
-		&self,
-		lo: &[T],
-		hi: &[T],
-		scratch: &mut [T],
-		out: &mut [T],
-	) {
-		let (l, rest) = scratch.split_at_mut(self.cols.len());
-		let (h, rest) = rest.split_at_mut(self.cols.len());
-		for (i, &c) in self.cols.iter().enumerate() {
-			(l[i], h[i]) = (lo[c].clone(), hi[c].clone());
-		}
-		self.inner.map(l, h, rest, out);
-	}
-}
-
-/// `QuadraticMleEvaluator`: `comp` over columns `cols` of an `n_in`-column pass. It emits
-/// `comp.degree()` slots (`R(1), R(inf), ..`), so the claim's degree is `comp.degree()`.
-pub const fn quadratic(comp: Composition, n_in: usize, cols: Vec<usize>) -> Pick<RoundKernel> {
-	Pick {
-		n_in,
-		cols,
-		inner: RoundKernel(comp),
-	}
-}
-
-/// `MultilinearEvalEvaluator`: the evaluation claim of column `col` of an `n_in`-column pass. It
-/// emits one slot, so the claim's degree is 1.
-pub fn multilinear_eval(n_in: usize, col: usize) -> Pick<RoundKernel> {
-	Pick {
-		n_in,
-		cols: vec![col],
-		inner: RoundKernel(Composition::Identity),
-	}
-}
-
-/// The prime round polynomial from the claim and the claim's slots: `RoundEvals::interpolate_eq`
-/// for degrees 1 and 2, and the general interpolation above.
-fn interpolate_eq<F: BinaryField>(claim: F, alpha: F, slots: &[F]) -> RoundCoeffs<F> {
-	let y0 = (claim - slots[0] * alpha) * (F::ONE - alpha).invert_or_zero();
-	round_coeffs(y0, slots)
-}
+use crate::{BoundComposition, Column, Compute, sumcheck::read_folded};
 
 /// An MLE-check prover for several claims at one point, over the columns of one backend.
 ///
-/// `kernel` produces every claim's slots, concatenated; claim `i` owns the next `degrees[i]` of
-/// them. Columns bind the highest variable first, like the verifier expects.
-pub struct ComputeMleCheckProver<'a, F: BinaryField, C: Compute<F>, K> {
+/// Each claim pairs its claimed evaluation with a [`BoundComposition`] naming the columns it
+/// reads. Columns bind the highest variable first, like the verifier expects.
+pub struct ComputeMleCheckProver<'a, F: BinaryField, C: Compute<F>> {
 	compute: &'a C,
 	cols: Vec<Column<C::FieldVec, C::FieldSlice<'a>>>,
-	kernel: K,
+	compositions: Vec<BoundComposition>,
 	/// Per claim: its claim, or the round polynomial awaiting `fold`.
 	states: Vec<RoundState<RoundCoeffs<F>, F>>,
-	degrees: Vec<usize>,
 	point: Vec<F>,
 	n_vars: usize,
 	/// A fold the columns have not seen: the next round's fused op applies it.
 	challenge: Option<F>,
 }
 
-impl<'a, F: BinaryField, C: Compute<F>, K: PairKernel<F>> ComputeMleCheckProver<'a, F, C, K> {
-	/// `claims` is each claim's value and degree (slot count), in kernel output order. Every
-	/// column must have `point.len()` variables.
+impl<'a, F: BinaryField, C: Compute<F>> ComputeMleCheckProver<'a, F, C> {
+	/// Creates a prover for `claims` at `point`. Every column must have `point.len()` variables.
 	pub fn new(
 		compute: &'a C,
 		cols: Vec<Column<C::FieldVec, C::FieldSlice<'a>>>,
-		kernel: K,
-		claims: Vec<(F, usize)>,
+		claims: Vec<(F, BoundComposition)>,
 		point: Vec<F>,
 	) -> Self {
-		assert_eq!(claims.iter().map(|c| c.1).sum::<usize>(), kernel.n_out());
-		let (claims, degrees) = claims.into_iter().unzip::<_, _, Vec<_>, _>();
+		let (claims, compositions): (Vec<_>, Vec<_>) = claims.into_iter().unzip();
 		Self {
 			compute,
 			cols,
-			kernel,
+			compositions,
 			states: claims.into_iter().map(RoundState::Claim).collect(),
-			degrees,
 			n_vars: point.len(),
 			point,
 			challenge: None,
@@ -127,9 +57,7 @@ impl<'a, F: BinaryField, C: Compute<F>, K: PairKernel<F>> ComputeMleCheckProver<
 	}
 }
 
-impl<F: BinaryField, C: Compute<F>, K: PairKernel<F>> MleCheckProver<F>
-	for ComputeMleCheckProver<'_, F, C, K>
-{
+impl<F: BinaryField, C: Compute<F>> MleCheckProver<F> for ComputeMleCheckProver<'_, F, C> {
 	fn n_vars(&self) -> usize {
 		self.n_vars
 	}
@@ -143,13 +71,20 @@ impl<F: BinaryField, C: Compute<F>, K: PairKernel<F>> MleCheckProver<F>
 			&mut self.cols,
 			self.challenge.take(),
 			Some(&self.point[..n - 1]),
-			&self.kernel,
+			&self.compositions,
 		);
-		let mut slots = self.compute.exec(round).into_iter();
-		iter::zip(&mut self.states, &self.degrees)
-			.map(|(state, &degree)| {
-				let slots: Vec<F> = slots.by_ref().take(degree).collect();
-				let coeffs = interpolate_eq(*state.claim(), alpha, &slots);
+		let evals = self.compute.exec(round);
+		iter::zip(&mut self.states, evals)
+			.map(|(state, slots)| {
+				let claim = *state.claim();
+				let coeffs = match slots.as_slice() {
+					&[y1] => RoundEvals([y1]).interpolate_eq(claim, alpha),
+					&[y1, y_inf] => RoundEvals([y1, y_inf]).interpolate_eq(claim, alpha),
+					other => unreachable!(
+						"supported compositions have degree 1 or 2, got {}",
+						other.len()
+					),
+				};
 				*state = RoundState::Coeffs(coeffs.clone());
 				coeffs
 			})

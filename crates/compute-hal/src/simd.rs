@@ -4,7 +4,7 @@
 //!
 //! `fold_words` calls the prover's `BitAxisFolder`.
 
-use std::marker::PhantomData;
+use std::{array, iter, marker::PhantomData};
 
 use binius_alloc::GlobalAllocator;
 use binius_core::word::Word;
@@ -22,7 +22,7 @@ use binius_math::{
 use binius_prover::fold_word::BitAxisFolder;
 use rayon::prelude::*;
 
-use crate::{Column, Compute, Lazy, PairKernel, reference};
+use crate::{BoundComposition, Column, Composition, Compute, Lazy, reference};
 
 /// Packed backend using rayon for parallelism.
 pub struct SimdCompute<P>(PhantomData<fn() -> P>);
@@ -51,22 +51,181 @@ fn fold_col<P: PackedField>(col: &mut Column<FieldBuffer<P>, FieldSlice<'_, P>>,
 /// Log2 of the scalars per chunk of the eq-weighted pass (64 KiB of columns at 128 bits).
 const MAX_CHUNK_VARS: usize = 12;
 
-/// Sums `kernel` over the pairs of `cols`, packed when a half spans at least one packed element.
+fn total_slots(compositions: &[BoundComposition]) -> usize {
+	compositions.iter().map(|c| c.composition.degree()).sum()
+}
+
+fn unflatten_evals<F: Copy>(compositions: &[BoundComposition], flat: &[F]) -> Vec<Vec<F>> {
+	let mut iter = flat.iter().copied();
+	compositions
+		.iter()
+		.map(|c| iter.by_ref().take(c.composition.degree()).collect())
+		.collect()
+}
+
+/// Monomorphized eq-weighted inner loop for a single degree-1 column (`MultilinearEvalEvaluator`).
+fn eval_identity_eq<P: PackedField>(hi: &[P], eq: &[P]) -> P {
+	assert_eq!(hi.len(), eq.len());
+	let mut y1 = <P as WideMul>::Output::default();
+	for (&h, &eq_i) in iter::zip(hi, eq) {
+		y1 += P::wide_mul(h, eq_i);
+	}
+	P::reduce(y1)
+}
+
+/// Monomorphized eq-weighted inner loop for an `N`-input quadratic composition
+/// (`QuadraticMleEvaluator`).
+fn eval_quadratic_eq<P: PackedField, const N: usize>(
+	lo: &[&[P]],
+	hi: &[&[P]],
+	col_ids: [usize; N],
+	eq: &[P],
+	comp: impl Fn([P; N]) -> P,
+	comp_inf: impl Fn([P; N]) -> P,
+) -> [P; 2] {
+	let los = col_ids.map(|c| lo[c]);
+	let his = col_ids.map(|c| hi[c]);
+	let mut y1 = <P as WideMul>::Output::default();
+	let mut y_inf = <P as WideMul>::Output::default();
+	for (j, &eq_i) in eq.iter().enumerate() {
+		let evals_1 = array::from_fn(|i| his[i][j]);
+		let evals_inf = array::from_fn(|i| los[i][j] + his[i][j]);
+		y1 += P::wide_mul(comp(evals_1), eq_i);
+		y_inf += P::wide_mul(comp_inf(evals_inf), eq_i);
+	}
+	[P::reduce(y1), P::reduce(y_inf)]
+}
+
+/// Monomorphized unweighted inner loop for an `N`-input quadratic composition.
+fn eval_quadratic_unweighted<P: PackedField, const N: usize>(
+	lo: &[&[P]],
+	hi: &[&[P]],
+	col_ids: [usize; N],
+	len: usize,
+	comp: impl Fn([P; N]) -> P,
+	comp_inf: impl Fn([P; N]) -> P,
+) -> [P; 2] {
+	let los = col_ids.map(|c| lo[c]);
+	let his = col_ids.map(|c| hi[c]);
+	let (mut y1, mut y_inf) = (P::zero(), P::zero());
+	for j in 0..len {
+		let evals_1 = array::from_fn(|i| his[i][j]);
+		let evals_inf = array::from_fn(|i| los[i][j] + his[i][j]);
+		y1 += comp(evals_1);
+		y_inf += comp_inf(evals_inf);
+	}
+	[y1, y_inf]
+}
+
+/// The eq-weighted sum of `compositions` over one chunk, dispatched per `Composition` variant so
+/// each hot loop stays monomorphized and register-allocated with `WideMul` accumulation.
+fn chunk_map_eq<P: PackedField>(
+	compositions: &[BoundComposition],
+	eq: &[P],
+	lo: &[&[P]],
+	hi: &[&[P]],
+) -> Vec<P> {
+	let mut out = Vec::with_capacity(total_slots(compositions));
+	for bound in compositions {
+		match bound.composition {
+			Composition::Identity => {
+				out.push(eval_identity_eq(hi[bound.cols[0]], eq));
+			}
+			Composition::BivariateProduct => {
+				let cols: [usize; 2] = bound.cols.as_slice().try_into().unwrap();
+				out.extend(eval_quadratic_eq(lo, hi, cols, eq, |[a, b]| a * b, |[a, b]| a * b));
+			}
+			Composition::MulConstraint => {
+				let cols: [usize; 3] = bound.cols.as_slice().try_into().unwrap();
+				out.extend(eval_quadratic_eq(
+					lo,
+					hi,
+					cols,
+					eq,
+					|[a, b, c]| a * b - c,
+					|[a, b, _]| a * b,
+				));
+			}
+			Composition::FracAddNumerator => {
+				let cols: [usize; 4] = bound.cols.as_slice().try_into().unwrap();
+				out.extend(eval_quadratic_eq(
+					lo,
+					hi,
+					cols,
+					eq,
+					|[n0, n1, d0, d1]| n0 * d1 + n1 * d0,
+					|[n0, n1, d0, d1]| n0 * d1 + n1 * d0,
+				));
+			}
+		}
+	}
+	out
+}
+
+/// The unweighted sum of `compositions` over one packed slice chunk of length `len`.
+fn chunk_map_unweighted<P: PackedField>(
+	compositions: &[BoundComposition],
+	len: usize,
+	lo: &[&[P]],
+	hi: &[&[P]],
+) -> Vec<P> {
+	let mut out = Vec::with_capacity(total_slots(compositions));
+	for bound in compositions {
+		match bound.composition {
+			Composition::Identity => {
+				out.push(hi[bound.cols[0]][..len].iter().copied().sum());
+			}
+			Composition::BivariateProduct => {
+				let cols: [usize; 2] = bound.cols.as_slice().try_into().unwrap();
+				out.extend(eval_quadratic_unweighted(
+					lo,
+					hi,
+					cols,
+					len,
+					|[a, b]| a * b,
+					|[a, b]| a * b,
+				));
+			}
+			Composition::MulConstraint => {
+				let cols: [usize; 3] = bound.cols.as_slice().try_into().unwrap();
+				out.extend(eval_quadratic_unweighted(
+					lo,
+					hi,
+					cols,
+					len,
+					|[a, b, c]| a * b - c,
+					|[a, b, _]| a * b,
+				));
+			}
+			Composition::FracAddNumerator => {
+				let cols: [usize; 4] = bound.cols.as_slice().try_into().unwrap();
+				out.extend(eval_quadratic_unweighted(
+					lo,
+					hi,
+					cols,
+					len,
+					|[n0, n1, d0, d1]| n0 * d1 + n1 * d0,
+					|[n0, n1, d0, d1]| n0 * d1 + n1 * d0,
+				));
+			}
+		}
+	}
+	out
+}
+
+/// Sums `compositions` over the pairs of `cols`, packed when a half spans at least one packed
+/// element.
 ///
 /// Without eq the sums are plain `P` sums. With `eq_point`, like `SharedMleCheckProver::execute`:
 /// only the eq tensor over the low `chunk_vars` coordinates is built. Each chunk accumulates
-/// `wide_mul(kernel_out, eq)` unreduced and reduces once; the remaining (suffix) coordinates are
+/// `wide_mul(comp_out, eq)` unreduced and reduces once; the remaining (suffix) coordinates are
 /// folded in while combining chunk results, `lo + z * (hi - lo)`.
-fn pair_map_reduce<P, K>(
+fn pair_map_reduce<P: PackedField<Scalar: BinaryField>>(
 	cols: &[FieldSlice<'_, P>],
 	eq_point: Option<&[P::Scalar]>,
-	kernel: &K,
-) -> Vec<P::Scalar>
-where
-	P: PackedField<Scalar: BinaryField>,
-	K: PairKernel<P::Scalar>,
-{
-	assert_eq!(cols.len(), kernel.n_in());
+	compositions: &[BoundComposition],
+) -> Vec<Vec<P::Scalar>> {
+	reference::validate_compositions(compositions, cols.len());
 	let log_lens: Vec<usize> = cols.iter().map(|c| c.log_len()).collect();
 	let log_n = reference::round_log_len(&log_lens, false);
 	if let Some(p) = eq_point {
@@ -76,12 +235,13 @@ where
 		let scalars: Vec<Vec<P::Scalar>> =
 			cols.iter().map(|c| c.iter_scalars().collect()).collect();
 		let views: Vec<&[P::Scalar]> = scalars.iter().map(Vec::as_slice).collect();
-		return reference::pair_map_reduce(&views, eq_point, kernel);
+		return reference::pair_map_reduce(&views, eq_point, compositions);
 	}
 	// Lengths in packed elements. Bind the halves once, outside the element loop.
 	let n = 1 << (log_n - P::LOG_WIDTH);
 	let los: Vec<&[P]> = cols.iter().map(|c| &c.as_ref()[..n / 2]).collect();
 	let his: Vec<&[P]> = cols.iter().map(|c| &c.as_ref()[n / 2..]).collect();
+	let n_slots = total_slots(compositions);
 
 	let sums = eq_point.map_or_else(
 		|| {
@@ -90,15 +250,14 @@ where
 			(0..(n / 2).div_ceil(CHUNK))
 				.into_par_iter()
 				.map(|k| {
-					reference::reduce_pairs::<_, P, _>(
-						kernel,
-						k * CHUNK..((k + 1) * CHUNK).min(n / 2),
-						|c, i| (los[c][i], his[c][i]),
-						None,
-					)
+					let range = k * CHUNK..((k + 1) * CHUNK).min(n / 2);
+					let len = range.len();
+					let lo: Vec<&[P]> = los.iter().map(|c| &c[range.clone()]).collect();
+					let hi: Vec<&[P]> = his.iter().map(|c| &c[range.clone()]).collect();
+					chunk_map_unweighted(compositions, len, &lo, &hi)
 				})
 				.reduce(
-					|| vec![P::zero(); kernel.n_out()],
+					|| vec![P::zero(); n_slots],
 					|mut a, b| {
 						a.iter_mut().zip(b).for_each(|(x, y)| *x += y);
 						a
@@ -113,36 +272,13 @@ where
 				let range = k * chunk_len..(k + 1) * chunk_len;
 				let lo: Vec<&[P]> = los.iter().map(|c| &c[range.clone()]).collect();
 				let hi: Vec<&[P]> = his.iter().map(|c| &c[range.clone()]).collect();
-				chunk_map(kernel, eq_chunk.as_ref(), &lo, &hi)
+				chunk_map_eq(compositions, eq_chunk.as_ref(), &lo, &hi)
 			};
 			reduce_tree(0, log_n - 1 - chunk_vars, chunk_vars, p, &split_chunks, &map)
 		},
 	);
-	sums.iter().map(|p| p.iter().sum()).collect()
-}
-
-/// The eq-weighted sum of `kernel` over one chunk: the packed elements of `lo[c]`/`hi[c]` pair with
-/// `eq`. Accumulates `wide_mul` unreduced and reduces once.
-fn chunk_map<P, K>(kernel: &K, eq: &[P], lo: &[&[P]], hi: &[&[P]]) -> Vec<P>
-where
-	P: PackedField<Scalar: BinaryField>,
-	K: PairKernel<P::Scalar>,
-{
-	let n_in = kernel.n_in();
-	let (mut l, mut h) = (vec![P::zero(); n_in], vec![P::zero(); n_in]);
-	let mut scratch = vec![P::zero(); kernel.scratch()];
-	let mut out = vec![P::zero(); kernel.n_out()];
-	let mut wide = vec![<P as WideMul>::Output::default(); kernel.n_out()];
-	for (j, &eq_i) in eq.iter().enumerate() {
-		for c in 0..n_in {
-			(l[c], h[c]) = (lo[c][j], hi[c][j]);
-		}
-		kernel.map(&l, &h, &mut scratch, &mut out);
-		for (w, &o) in wide.iter_mut().zip(&out) {
-			*w += P::wide_mul(o, eq_i);
-		}
-	}
-	wide.into_iter().map(P::reduce).collect()
+	let flat: Vec<P::Scalar> = sums.iter().map(|p| p.iter().sum()).collect();
+	unflatten_evals(compositions, &flat)
 }
 
 /// Splits chunks `first..first + 2^depth` in two.
@@ -257,16 +393,13 @@ fn split_cols<P: PackedField>(
 /// `pair_map_reduce` of the columns folded by `r`, with the fold fused into the map's read, like
 /// `MleStore::map_reduce_with_fold`. Owned columns fold in place and truncate; borrowed ones fold
 /// into a fresh buffer and become owned. Needs `chunk_vars >= P::LOG_WIDTH` (the caller checks).
-fn fold_pair_map_reduce_fused<P, K>(
+fn fold_pair_map_reduce_fused<P: PackedField<Scalar: BinaryField>>(
 	cols: &mut [Column<FieldBuffer<P>, FieldSlice<'_, P>>],
 	r: P::Scalar,
 	p: &[P::Scalar],
-	kernel: &K,
-) -> Vec<P::Scalar>
-where
-	P: PackedField<Scalar: BinaryField>,
-	K: PairKernel<P::Scalar>,
-{
+	compositions: &[BoundComposition],
+) -> Vec<Vec<P::Scalar>> {
+	reference::validate_compositions(compositions, cols.len());
 	let n = p.len(); // folded log_len minus one: the variable the chunks and tree split
 	let half = 1 << (n + 1 - P::LOG_WIDTH); // old column = [a, b], `half` packed elements each
 	let mut dsts: Vec<Option<FieldBuffer<P>>> = cols
@@ -314,7 +447,7 @@ where
 			.into_iter()
 			.map(|[l, h]| (l.fold(r), h.fold(r)))
 			.unzip();
-		chunk_map(kernel, eq_chunk.as_ref(), &lo, &hi)
+		chunk_map_eq(compositions, eq_chunk.as_ref(), &lo, &hi)
 	};
 	let sums = reduce_tree(segs, n - chunk_vars, chunk_vars, p, &split_cols, &map);
 
@@ -324,7 +457,8 @@ where
 			(col, dst) => *col = Column::Owned(dst.expect("borrowed columns get a destination")),
 		}
 	}
-	sums.iter().map(|p| p.iter().sum()).collect()
+	let flat: Vec<P::Scalar> = sums.iter().map(|p| p.iter().sum()).collect();
+	unflatten_evals(compositions, &flat)
 }
 
 impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for SimdCompute<P> {
@@ -413,30 +547,34 @@ impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for SimdCompute<P> 
 		})
 	}
 
-	fn fold_pair_map_reduce<'a, 's: 'a, K: PairKernel<P::Scalar> + 'a>(
+	fn fold_pair_map_reduce<'a, 's: 'a>(
 		&self,
 		cols: &'a mut [Column<FieldBuffer<P>, FieldSlice<'s, P>>],
 		r: Option<P::Scalar>,
 		eq_point: Option<&'a [P::Scalar]>,
-		kernel: K,
-	) -> Lazy<'a, Vec<P::Scalar>>
+		compositions: &'a [BoundComposition],
+	) -> Lazy<'a, Vec<Vec<P::Scalar>>>
 	where
 		Self: 'a,
 	{
 		Box::new(move || {
-			if let (Some(r), Some(p)) = (r, eq_point) {
-				let log_lens: Vec<usize> = cols
-					.iter()
-					.map(|c| match c {
-						Column::Owned(v) => v.log_len(),
-						Column::Borrowed(s) => s.log_len(),
-					})
-					.collect();
-				let n = reference::round_log_len(&log_lens, true);
-				// Below packing width the columns are cache-resident: fold, then map.
-				if n > P::LOG_WIDTH {
-					return fold_pair_map_reduce_fused(cols, r, p, &kernel);
-				}
+			reference::validate_compositions(compositions, cols.len());
+			let log_lens: Vec<usize> = cols
+				.iter()
+				.map(|c| match c {
+					Column::Owned(v) => v.log_len(),
+					Column::Borrowed(s) => s.log_len(),
+				})
+				.collect();
+			let n = reference::round_log_len(&log_lens, r.is_some());
+			if let Some(p) = eq_point {
+				assert_eq!(p.len() + 1, n, "eq_point must have n - 1 coordinates");
+			}
+			// Below packing width the columns are cache-resident: fold, then map.
+			if let (Some(r), Some(p)) = (r, eq_point)
+				&& n > P::LOG_WIDTH
+			{
+				return fold_pair_map_reduce_fused(cols, r, p, compositions);
 			}
 			if let Some(r) = r {
 				cols.iter_mut().for_each(|col| fold_col(col, r));
@@ -448,7 +586,7 @@ impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for SimdCompute<P> 
 					Column::Borrowed(s) => s.as_view(),
 				})
 				.collect();
-			pair_map_reduce(&views, eq_point, &kernel)
+			pair_map_reduce(&views, eq_point, compositions)
 		})
 	}
 

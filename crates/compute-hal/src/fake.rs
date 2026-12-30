@@ -1,27 +1,25 @@
 // Copyright 2026 The Binius Developers
 
 //! A simulated device: buffers live in a backend-owned arena and host code sees them only through
-//! explicit downloads. Kernels are traced into expression graphs and interpreted per element.
+//! explicit downloads. Dispatches directly on the closed [`crate::Composition`] enum and tracks
+//! host/device transfers, kernel launches, and hidden syncs.
 
 // Every op holds the arena lock for its whole body by design.
 #![allow(clippy::significant_drop_tightening)]
 
 use std::{
-	collections::HashMap,
-	iter::{Product, Sum},
 	marker::PhantomData,
-	ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign},
 	sync::{Arc, Mutex},
 };
 
 use binius_core::word::Word;
-use binius_field::{
-	BinaryField, ExtensionField, Field, FieldOps,
-	arithmetic_traits::{InvertOrZero, Square},
+use binius_field::{BinaryField, Field};
+use binius_math::{
+	inner_product::inner_product,
+	multilinear::{eq::eq_ind_partial_eval_scalars, evaluate::evaluate_inplace_scalars},
 };
-use binius_math::{inner_product::inner_product, multilinear::eq::eq_ind_partial_eval_scalars};
 
-use crate::{Column, Compute, Lazy, PairKernel, reference};
+use crate::{BoundComposition, Column, Compute, Lazy, reference};
 
 /// Host/device traffic and dispatch counters.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -235,8 +233,7 @@ impl<F: BinaryField> Compute<F> for FakeDeviceCompute<F> {
 			arena.stats.d2h_calls += 1;
 			arena.stats.d2h_elems += 1;
 			arena.pending_scalars += 1;
-			let eq = eq_ind_partial_eval_scalars(point);
-			inner_product(arena.fields[mle.id].iter().copied(), eq)
+			evaluate_inplace_scalars(arena.fields[mle.id].clone(), point)
 		})
 	}
 
@@ -275,55 +272,43 @@ impl<F: BinaryField> Compute<F> for FakeDeviceCompute<F> {
 		})
 	}
 
-	fn fold_pair_map_reduce<'a, 's: 'a, K: PairKernel<F> + 'a>(
+	fn fold_pair_map_reduce<'a, 's: 'a>(
 		&self,
 		cols: &'a mut [Column<FakeVec, FakeSlice<'s>>],
 		r: Option<F>,
 		eq_point: Option<&'a [F]>,
-		kernel: K,
-	) -> Lazy<'a, Vec<F>>
+		compositions: &'a [BoundComposition],
+	) -> Lazy<'a, Vec<Vec<F>>>
 	where
 		Self: 'a,
 	{
 		let arena = self.arena.clone();
 		Box::new(move || {
 			let mut arena = launch(&arena);
-			assert_eq!(cols.len(), kernel.n_in());
+			reference::validate_compositions(compositions, cols.len());
 			let log_lens: Vec<usize> = cols
 				.iter()
 				.map(|c| arena.fields[id(c)].len().ilog2() as usize)
 				.collect();
 			let log_n = reference::round_log_len(&log_lens, r.is_some());
+			if let Some(p) = eq_point {
+				assert_eq!(p.len() + 1, log_n, "eq_point must have n - 1 coordinates");
+			}
 			if let Some(r) = r {
 				cols.iter_mut().for_each(|col| fold_col(&mut arena, col, r));
 			}
-			// Trace the kernel once, then interpret the graph for every pair.
-			let lo: Vec<Sym<F>> = (0..kernel.n_in()).map(|i| Sym::new(Node::Lo(i))).collect();
-			let hi: Vec<Sym<F>> = (0..kernel.n_in()).map(|i| Sym::new(Node::Hi(i))).collect();
-			let mut graph = vec![Sym::zero(); kernel.n_out()];
-			let mut scratch = vec![Sym::zero(); kernel.scratch()];
-			kernel.map(&lo, &hi, &mut scratch, &mut graph);
-
-			let n = 1 << log_n;
-			// The fake materializes eq; only SIMD avoids the full tensor.
-			let eq = eq_point.map(eq_ind_partial_eval_scalars);
-			let (mut lo, mut hi) = (vec![F::ZERO; kernel.n_in()], vec![F::ZERO; kernel.n_in()]);
-			let mut sums = vec![F::ZERO; kernel.n_out()];
-			let mut cache = EvalCache::default();
-			for i in 0..n / 2 {
-				for (c, col) in cols.iter().enumerate() {
-					let col = &arena.fields[id(col)];
-					(lo[c], hi[c]) = (col[i], col[i + n / 2]);
-				}
-				cache.clear();
-				for (sum, g) in sums.iter_mut().zip(&graph) {
-					*sum += g.eval(&lo, &hi, &mut cache) * eq.as_ref().map_or(F::ONE, |eq| eq[i]);
-				}
+			let views: Vec<&[F]> = cols
+				.iter()
+				.map(|c| arena.fields[id(c)].as_slice())
+				.collect();
+			let evals = reference::pair_map_reduce(&views, eq_point, compositions);
+			let n_out: usize = evals.iter().map(Vec::len).sum();
+			if n_out > 0 {
+				arena.stats.d2h_calls += 1;
+				arena.stats.d2h_elems += n_out;
+				arena.pending_scalars += 1;
 			}
-			arena.stats.d2h_calls += 1;
-			arena.stats.d2h_elems += kernel.n_out();
-			arena.pending_scalars += 1;
-			sums
+			evals
 		})
 	}
 
@@ -369,250 +354,5 @@ impl<F: BinaryField> Compute<F> for FakeDeviceCompute<F> {
 		let cur = arena.cur;
 		arena.stats.per_exec.push(cur);
 		out
-	}
-}
-
-enum Node<F> {
-	Zero,
-	One,
-	Lo(usize),
-	Hi(usize),
-	Neg(Sym<F>),
-	Add(Sym<F>, Sym<F>),
-	Sub(Sym<F>, Sym<F>),
-	Mul(Sym<F>, Sym<F>),
-	Scale(Sym<F>, F),
-	Square(Sym<F>),
-	Invert(Sym<F>),
-	Transpose {
-		inputs: Arc<[Sym<F>]>,
-		op: fn(&mut [F]),
-		index: usize,
-	},
-}
-
-/// A traced field element: a node of an expression graph over a pair's `lo` and `hi` entries.
-struct Sym<F>(Arc<Node<F>>);
-
-impl<F> Clone for Sym<F> {
-	fn clone(&self) -> Self {
-		Self(self.0.clone())
-	}
-}
-
-/// Per-pair memoization tables for DAG evaluation of [`Sym`] graphs.
-struct EvalCache<F> {
-	nodes: HashMap<usize, F>,
-	transposes: HashMap<usize, Vec<F>>,
-}
-
-impl<F> Default for EvalCache<F> {
-	fn default() -> Self {
-		Self {
-			nodes: HashMap::new(),
-			transposes: HashMap::new(),
-		}
-	}
-}
-
-impl<F> EvalCache<F> {
-	fn clear(&mut self) {
-		self.nodes.clear();
-		self.transposes.clear();
-	}
-}
-
-impl<F: Field> Sym<F> {
-	fn new(node: Node<F>) -> Self {
-		Self(Arc::new(node))
-	}
-
-	fn eval(&self, lo: &[F], hi: &[F], cache: &mut EvalCache<F>) -> F {
-		let key = Arc::as_ptr(&self.0) as usize;
-		if let Some(&val) = cache.nodes.get(&key) {
-			return val;
-		}
-		let val = match &*self.0 {
-			Node::Zero => F::ZERO,
-			Node::One => F::ONE,
-			Node::Lo(i) => lo[*i],
-			Node::Hi(i) => hi[*i],
-			Node::Neg(a) => -a.eval(lo, hi, cache),
-			Node::Add(a, b) => a.eval(lo, hi, cache) + b.eval(lo, hi, cache),
-			Node::Sub(a, b) => a.eval(lo, hi, cache) - b.eval(lo, hi, cache),
-			Node::Mul(a, b) => a.eval(lo, hi, cache) * b.eval(lo, hi, cache),
-			Node::Scale(a, c) => a.eval(lo, hi, cache) * *c,
-			Node::Square(a) => Square::square(a.eval(lo, hi, cache)),
-			Node::Invert(a) => a.eval(lo, hi, cache).invert_or_zero(),
-			Node::Transpose { inputs, op, index } => {
-				let group_key = Arc::as_ptr(inputs).cast::<()>() as usize;
-				if let Some(vals) = cache.transposes.get(&group_key) {
-					vals[*index]
-				} else {
-					let mut vals: Vec<F> = inputs.iter().map(|s| s.eval(lo, hi, cache)).collect();
-					op(&mut vals);
-					let out = vals[*index];
-					cache.transposes.insert(group_key, vals);
-					out
-				}
-			}
-		};
-		cache.nodes.insert(key, val);
-		val
-	}
-}
-
-impl<F: Field> Neg for Sym<F> {
-	type Output = Self;
-	fn neg(self) -> Self {
-		Sym::new(Node::Neg(self))
-	}
-}
-
-impl<F: Field> Add for Sym<F> {
-	type Output = Self;
-	fn add(self, rhs: Self) -> Self {
-		Sym::new(Node::Add(self, rhs))
-	}
-}
-
-impl<F: Field> Add<&Self> for Sym<F> {
-	type Output = Self;
-	fn add(self, rhs: &Self) -> Self {
-		self + rhs.clone()
-	}
-}
-
-impl<F: Field> AddAssign for Sym<F> {
-	fn add_assign(&mut self, rhs: Self) {
-		*self = self.clone() + rhs;
-	}
-}
-
-impl<F: Field> AddAssign<&Self> for Sym<F> {
-	fn add_assign(&mut self, rhs: &Self) {
-		*self = self.clone() + rhs.clone();
-	}
-}
-
-impl<F: Field> Sub for Sym<F> {
-	type Output = Self;
-	fn sub(self, rhs: Self) -> Self {
-		Sym::new(Node::Sub(self, rhs))
-	}
-}
-
-impl<F: Field> Sub<&Self> for Sym<F> {
-	type Output = Self;
-	fn sub(self, rhs: &Self) -> Self {
-		self - rhs.clone()
-	}
-}
-
-impl<F: Field> SubAssign for Sym<F> {
-	fn sub_assign(&mut self, rhs: Self) {
-		*self = self.clone() - rhs;
-	}
-}
-
-impl<F: Field> SubAssign<&Self> for Sym<F> {
-	fn sub_assign(&mut self, rhs: &Self) {
-		*self = self.clone() - rhs.clone();
-	}
-}
-
-impl<F: Field> Mul for Sym<F> {
-	type Output = Self;
-	fn mul(self, rhs: Self) -> Self {
-		Sym::new(Node::Mul(self, rhs))
-	}
-}
-
-impl<F: Field> Mul<&Self> for Sym<F> {
-	type Output = Self;
-	fn mul(self, rhs: &Self) -> Self {
-		self * rhs.clone()
-	}
-}
-
-impl<F: Field> MulAssign for Sym<F> {
-	fn mul_assign(&mut self, rhs: Self) {
-		*self = self.clone() * rhs;
-	}
-}
-
-impl<F: Field> MulAssign<&Self> for Sym<F> {
-	fn mul_assign(&mut self, rhs: &Self) {
-		*self = self.clone() * rhs.clone();
-	}
-}
-
-impl<F: Field> Mul<F> for Sym<F> {
-	type Output = Self;
-	fn mul(self, rhs: F) -> Self {
-		Sym::new(Node::Scale(self, rhs))
-	}
-}
-
-impl<F: Field> Sum for Sym<F> {
-	fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
-		iter.fold(Self::zero(), |acc, x| acc + x)
-	}
-}
-
-impl<'a, F: Field> Sum<&'a Self> for Sym<F> {
-	fn sum<I: Iterator<Item = &'a Self>>(iter: I) -> Self {
-		iter.fold(Self::zero(), |acc, x| acc + x)
-	}
-}
-
-impl<F: Field> Product for Sym<F> {
-	fn product<I: Iterator<Item = Self>>(iter: I) -> Self {
-		iter.fold(Self::one(), |acc, x| acc * x)
-	}
-}
-
-impl<'a, F: Field> Product<&'a Self> for Sym<F> {
-	fn product<I: Iterator<Item = &'a Self>>(iter: I) -> Self {
-		iter.fold(Self::one(), |acc, x| acc * x)
-	}
-}
-
-impl<F: Field> Square for Sym<F> {
-	fn square(self) -> Self {
-		Sym::new(Node::Square(self))
-	}
-}
-
-impl<F: Field> InvertOrZero for Sym<F> {
-	fn invert_or_zero(self) -> Self {
-		Sym::new(Node::Invert(self))
-	}
-}
-
-impl<F: Field> FieldOps for Sym<F> {
-	type Scalar = F;
-
-	fn zero() -> Self {
-		Sym::new(Node::Zero)
-	}
-
-	fn one() -> Self {
-		Sym::new(Node::One)
-	}
-
-	fn square_transpose<FSub: Field>(elems: &mut [Self])
-	where
-		F: ExtensionField<FSub>,
-	{
-		assert_eq!(elems.len(), <F as ExtensionField<FSub>>::DEGREE);
-		let inputs: Arc<[Self]> = elems.iter().cloned().collect();
-		for (index, elem) in elems.iter_mut().enumerate() {
-			*elem = Sym::new(Node::Transpose {
-				inputs: Arc::clone(&inputs),
-				op: <F as ExtensionField<FSub>>::square_transpose,
-				index,
-			});
-		}
 	}
 }

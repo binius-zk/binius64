@@ -4,8 +4,7 @@
 
 use binius_alloc::BufferPool;
 use binius_compute_hal::{
-	Column, Composition, Compute, SimdCompute,
-	mlecheck::{ComputeMleCheckProver, quadratic},
+	BoundComposition, Column, Compute, SimdCompute, mlecheck::ComputeMleCheckProver,
 };
 use binius_field::{FieldOps, PackedField, arch::OptimalPackedB128};
 use binius_ip_prover::sumcheck::{
@@ -90,15 +89,9 @@ fn bench_mlecheck(criterion: &mut Criterion) {
 				},
 				|(mut transcript, cols): (_, Vec<_>)| {
 					let cols = cols.into_iter().map(Column::Owned).collect();
-					let kernel = quadratic(Composition::MulConstraint, 3, vec![0, 1, 2]);
-					let claims = vec![(eval_claim, 2)];
-					let prover = ComputeMleCheckProver::new(
-						&compute,
-						cols,
-						kernel,
-						claims,
-						eval_point.clone(),
-					);
+					let claims = vec![(eval_claim, BoundComposition::mul_constraint([0, 1, 2]))];
+					let prover =
+						ComputeMleCheckProver::new(&compute, cols, claims, eval_point.clone());
 					sumcheck::prove_single_mlecheck(prover, &mut transcript)
 				},
 				BatchSize::PerIteration,

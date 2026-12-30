@@ -4,9 +4,8 @@
 
 use binius_alloc::GlobalAllocator;
 use binius_compute_hal::{
-	Column, Composition, Compute, FakeDeviceCompute, ReferenceCompute, SimdCompute,
-	mlecheck::{ComputeMleCheckProver, Pick, multilinear_eval, quadratic},
-	sumcheck::RoundKernel,
+	BoundComposition, Column, Compute, FakeDeviceCompute, ReferenceCompute, SimdCompute,
+	mlecheck::ComputeMleCheckProver,
 };
 use binius_field::{Ghash128b as F, arch::OptimalPackedB128 as P};
 use binius_ip_prover::sumcheck::{
@@ -132,13 +131,16 @@ fn hal<'a, C: Compute<F>>(
 		(2, Some(l)) => Column::Borrowed(c.as_slice(l)),
 		_ => Column::Owned(c.copy_field_from_host(v)),
 	});
-	let mut kernel = vec![quadratic(Composition::MulConstraint, 3, vec![0, 1, 2])];
+	let mut claims = vec![(i.quad, BoundComposition::mul_constraint([0, 1, 2]))];
 	if evals {
-		kernel.extend((0..3).map(|k| multilinear_eval(3, k)));
+		claims.extend(
+			i.evals
+				.iter()
+				.enumerate()
+				.map(|(k, &e)| (e, BoundComposition::identity(k))),
+		);
 	}
-	let mut claims = vec![(i.quad, 2)];
-	claims.extend(i.evals.iter().take(3 * usize::from(evals)).map(|&e| (e, 1)));
-	ComputeMleCheckProver::new(c, cols.collect(), kernel, claims, i.point.clone())
+	ComputeMleCheckProver::new(c, cols.collect(), claims, i.point.clone())
 }
 
 fn hal_evals<'a, C: Compute<F>>(c: &'a C, i: &Inst) -> impl MleCheckProver<F> + 'a {
@@ -146,9 +148,13 @@ fn hal_evals<'a, C: Compute<F>>(c: &'a C, i: &Inst) -> impl MleCheckProver<F> + 
 		.cols
 		.iter()
 		.map(|v| Column::Owned(c.copy_field_from_host(v)));
-	let kernel: Vec<Pick<RoundKernel>> = (0..3).map(|k| multilinear_eval(3, k)).collect();
-	let claims = i.evals.iter().map(|&e| (e, 1)).collect();
-	ComputeMleCheckProver::new(c, cols.collect(), kernel, claims, i.point.clone())
+	let claims = i
+		.evals
+		.iter()
+		.enumerate()
+		.map(|(k, &e)| (e, BoundComposition::identity(k)))
+		.collect();
+	ComputeMleCheckProver::new(c, cols.collect(), claims, i.point.clone())
 }
 
 /// (a) and (b) on one backend.

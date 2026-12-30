@@ -8,7 +8,6 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-auto_impl.workspace = true
 binius-alloc = { path = "../alloc" }
 binius-core = { path = "../core" }
 binius-field = { path = "../field" }

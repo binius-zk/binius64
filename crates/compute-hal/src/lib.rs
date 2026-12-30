@@ -11,9 +11,10 @@
 //!
 //! Key types:
 //! - [`Compute`]: the backend trait.
-//! - [`Composition`] / [`PairKernel`]: the per-element math handed to a backend.
+//! - [`Composition`] / [`BoundComposition`]: the fixed set of sumcheck compositions and their
+//!   column index mappings.
 //! - [`ReferenceCompute`], [`SimdCompute`], [`FakeDeviceCompute`]: the backends.
-//! - [`sumcheck::prove`]: the shared mini-prover.
+//! - [`sumcheck::prove`], [`mlecheck::ComputeMleCheckProver`]: shared prover drivers.
 //!
 //! Related crates: `binius-math` (multilinear helpers), `binius-ip` (the sumcheck verifier).
 
@@ -25,11 +26,8 @@ pub mod sumcheck;
 #[cfg(test)]
 mod tests;
 
-use std::ops::Mul;
-
-use auto_impl::auto_impl;
 use binius_core::word::Word;
-use binius_field::{BinaryField, Field, FieldOps};
+use binius_field::{BinaryField, FieldOps};
 pub use fake::{ExecStats, FakeDeviceCompute, Stats};
 pub use reference::ReferenceCompute;
 pub use simd::SimdCompute;
@@ -37,7 +35,9 @@ pub use simd::SimdCompute;
 /// The fixed set of multivariate compositions used by Binius64 sumchecks.
 ///
 /// Keeping this a closed enum rather than an open trait lets GPU and device backends dispatch
-/// directly to precompiled kernels without runtime expression tracing.
+/// directly to precompiled kernels without runtime expression tracing. Equality-indicator
+/// weighting is handled separately via the `eq_point` argument of
+/// [`Compute::fold_pair_map_reduce`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Composition {
 	/// `x` (1 input, degree 1; multilinear evaluation claim).
@@ -48,8 +48,6 @@ pub enum Composition {
 	MulConstraint,
 	/// `a * d + b * c` (4 inputs, degree 2; fractional-addition numerator).
 	FracAddNumerator,
-	/// `eq * (a * b - c)` (4 inputs, degree 3; explicit-eq MLE-check).
-	EqMulConstraint,
 }
 
 impl Composition {
@@ -59,7 +57,7 @@ impl Composition {
 			Self::Identity => 1,
 			Self::BivariateProduct => 2,
 			Self::MulConstraint => 3,
-			Self::FracAddNumerator | Self::EqMulConstraint => 4,
+			Self::FracAddNumerator => 4,
 		}
 	}
 
@@ -68,7 +66,6 @@ impl Composition {
 		match self {
 			Self::Identity => 1,
 			Self::BivariateProduct | Self::MulConstraint | Self::FracAddNumerator => 2,
-			Self::EqMulConstraint => 3,
 		}
 	}
 
@@ -79,7 +76,6 @@ impl Composition {
 			Self::BivariateProduct => x[0].clone() * &x[1],
 			Self::MulConstraint => x[0].clone() * &x[1] - &x[2],
 			Self::FracAddNumerator => x[0].clone() * &x[3] + x[1].clone() * &x[2],
-			Self::EqMulConstraint => x[0].clone() * (x[1].clone() * &x[2] - &x[3]),
 		}
 	}
 
@@ -91,83 +87,49 @@ impl Composition {
 			Self::BivariateProduct => x[0].clone() * &x[1],
 			Self::MulConstraint => x[0].clone() * &x[1],
 			Self::FracAddNumerator => x[0].clone() * &x[3] + x[1].clone() * &x[2],
-			Self::EqMulConstraint => x[0].clone() * &x[1] * &x[2],
 		}
 	}
 }
 
-/// The per-pair work of [`Compute::fold_pair_map_reduce`]. Every kernel sees all columns; kernels
-/// that share a pass pick their columns by index.
-#[auto_impl(&)]
-pub trait PairKernel<F: Field>: Send + Sync {
-	/// Number of input columns.
-	fn n_in(&self) -> usize;
-	/// Number of outputs, each summed over all pairs.
-	fn n_out(&self) -> usize;
-	/// Length of the `scratch` slice `map` needs. The backend allocates it once per worker.
-	fn scratch(&self) -> usize;
-
-	/// Maps the low and high half entries of one pair of every column to `n_out` values.
-	fn map<T: FieldOps<Scalar = F> + Mul<F, Output = T>>(
-		&self,
-		lo: &[T],
-		hi: &[T],
-		scratch: &mut [T],
-		out: &mut [T],
-	);
+/// One [`Composition`] bound to input column indices of a [`Compute::fold_pair_map_reduce`] pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoundComposition {
+	/// The multivariate polynomial applied to the selected columns.
+	pub composition: Composition,
+	/// Indices into the `cols` slice passed to [`Compute::fold_pair_map_reduce`].
+	pub cols: Vec<usize>,
 }
 
-/// Two kernels in one pass; outputs are concatenated.
-impl<F: Field, A: PairKernel<F>, B: PairKernel<F>> PairKernel<F> for (A, B) {
-	fn n_in(&self) -> usize {
-		self.0.n_in()
+impl BoundComposition {
+	/// Binds `composition` to the column indices `cols`.
+	///
+	/// # Panics
+	///
+	/// Panics if `cols.len() != composition.n_in()`.
+	pub fn new(composition: Composition, cols: impl Into<Vec<usize>>) -> Self {
+		let cols = cols.into();
+		assert_eq!(cols.len(), composition.n_in());
+		Self { composition, cols }
 	}
-	fn n_out(&self) -> usize {
-		self.0.n_out() + self.1.n_out()
-	}
-	fn scratch(&self) -> usize {
-		self.0.scratch() + self.1.scratch()
-	}
-	fn map<T: FieldOps<Scalar = F> + Mul<F, Output = T>>(
-		&self,
-		lo: &[T],
-		hi: &[T],
-		scratch: &mut [T],
-		out: &mut [T],
-	) {
-		let (s0, s1) = scratch.split_at_mut(self.0.scratch());
-		let (o0, o1) = out.split_at_mut(self.0.n_out());
-		self.0.map(lo, hi, s0, o0);
-		self.1.map(lo, hi, s1, o1);
-	}
-}
 
-/// Any number of kernels of one type in one pass; outputs are concatenated.
-impl<F: Field, K: PairKernel<F>> PairKernel<F> for Vec<K> {
-	fn n_in(&self) -> usize {
-		// An empty `Vec` adds no kernels, so it constrains nothing.
-		self.first().map_or(0, K::n_in)
+	/// Multilinear evaluation (`x`) on column `col`.
+	pub fn identity(col: usize) -> Self {
+		Self::new(Composition::Identity, [col])
 	}
-	fn n_out(&self) -> usize {
-		self.iter().map(|k| k.n_out()).sum()
+
+	/// Bivariate product (`a * b`) on columns `[a, b]`.
+	pub fn bivariate_product(cols: [usize; 2]) -> Self {
+		Self::new(Composition::BivariateProduct, cols)
 	}
-	fn scratch(&self) -> usize {
-		self.iter().map(|k| k.scratch()).sum()
+
+	/// Multiplication / AND constraint (`a * b - c`) on columns `[a, b, c]`.
+	pub fn mul_constraint(cols: [usize; 3]) -> Self {
+		Self::new(Composition::MulConstraint, cols)
 	}
-	fn map<T: FieldOps<Scalar = F> + Mul<F, Output = T>>(
-		&self,
-		lo: &[T],
-		hi: &[T],
-		mut scratch: &mut [T],
-		mut out: &mut [T],
-	) {
-		for k in self {
-			assert_eq!(k.n_in(), self[0].n_in());
-			let (s, rest_s) = scratch.split_at_mut(k.scratch());
-			let (o, rest_o) = out.split_at_mut(k.n_out());
-			k.map(lo, hi, s, o);
-			(scratch, out) = (rest_s, rest_o);
-		}
+
+	/// Fractional-addition numerator (`n0 * d1 + n1 * d0`) on columns `[n0, n1, d0, d1]`.
+	pub fn frac_add_numerator(cols: [usize; 4]) -> Self {
+		Self::new(Composition::FracAddNumerator, cols)
 	}
 }
 
@@ -191,8 +153,8 @@ pub type Lazy<'a, T> = Box<dyn FnOnce() -> T + Send + 'a>;
 /// several fields, e.g. a SIMD backend per packed type.
 ///
 /// Columns are owned by the host and borrowed by futures: read-only ops take a `FieldSlice<'a>`,
-/// and ops that change columns take `&'a mut [Column<..>]`, so they can fold a lent column into a
-/// fresh buffer.
+/// consuming single-column ops take `Column<FieldVec, FieldSlice<'a>>`, and round ops take
+/// `&'a mut [Column<..>]`, so they can fold a lent column into a fresh buffer.
 pub trait Compute<F: BinaryField>: Sync {
 	/// An owned buffer of `2^log_len` field elements.
 	type FieldVec: Send;
@@ -258,21 +220,22 @@ pub trait Compute<F: BinaryField>: Sync {
 	where
 		Self: 'a;
 	/// One sumcheck round in one op: folds the columns by `r` (if `Some`), then, for every
-	/// `i < 2^(n-1)`, maps the pair `(col[i], col[i + 2^(n-1)])` of all columns through `kernel`
-	/// and sums the outputs. Returns the `kernel.n_out()` sums. A [`Column::Borrowed`] is read in
-	/// place and replaced by its folded copy.
+	/// `i < 2^(n-1)`, evaluates each bound composition on the pair `(col[i], col[i + 2^(n-1)])`
+	/// at `X = 1` (and `X = infinity` for degree-2 compositions) and sums the outputs. Returns one
+	/// `Vec<F>` of `comp.degree()` evaluations per composition in order. A [`Column::Borrowed`] is
+	/// read in place and replaced by its folded copy.
 	///
 	/// All columns must have the same `log_len` (else this panics); `n` is that length after the
 	/// fold. With `eq_point = Some(p)` (`p.len() == n - 1`) each pair's outputs are weighted by
 	/// `eq(p, i)`, where bit `k` of `i` pairs with `p[k]`. How eq is realized is up to the backend:
 	/// SIMD never materializes the full tensor.
-	fn fold_pair_map_reduce<'a, 's: 'a, K: PairKernel<F> + 'a>(
+	fn fold_pair_map_reduce<'a, 's: 'a>(
 		&self,
 		cols: &'a mut [Column<Self::FieldVec, Self::FieldSlice<'s>>],
 		r: Option<F>,
 		eq_point: Option<&'a [F]>,
-		kernel: K,
-	) -> Self::Future<'a, Vec<F>>
+		compositions: &'a [BoundComposition],
+	) -> Self::Future<'a, Vec<Vec<F>>>
 	where
 		Self: 'a;
 

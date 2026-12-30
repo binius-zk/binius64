@@ -1,24 +1,19 @@
 // Copyright 2026 The Binius Developers
 
-use std::ops::Mul;
-
 use binius_core::word::Word;
-use binius_field::{Field, FieldOps, Ghash128b as B128, arch::OptimalPackedB128};
+use binius_field::{Field, Ghash128b as B128, arch::OptimalPackedB128};
 use binius_ip::sumcheck::verify;
 use binius_math::{
 	FieldBuffer,
-	multilinear::{eq::eq_ind, evaluate::evaluate},
+	multilinear::{eq::eq_ind_partial_eval_scalars, evaluate::evaluate},
 	test_utils::random_scalars,
 };
 use binius_transcript::{ProverTranscript, fiat_shamir::HasherChallenger};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 use crate::{
-	Column, Composition, Compute, ExecStats, FakeDeviceCompute, PairKernel, ReferenceCompute,
-	SimdCompute,
-	mlecheck::{ComputeMleCheckProver, quadratic},
-	reference,
-	sumcheck::{self, RoundKernel},
+	BoundComposition, Column, Composition, Compute, ExecStats, FakeDeviceCompute, ReferenceCompute,
+	SimdCompute, mlecheck::ComputeMleCheckProver, reference, sumcheck,
 };
 
 type Simd = SimdCompute<OptimalPackedB128>;
@@ -45,35 +40,10 @@ fn random_words(rng: &mut StdRng, n: usize) -> Vec<Word> {
 	(0..n).map(|_| Word::from_u64(rng.next_u64())).collect()
 }
 
-/// Outputs `lo[j]` and `hi[j]` of column `j`: their sums are the two halves' sums.
-struct HalfSums(usize);
-
-impl PairKernel<B128> for HalfSums {
-	fn n_in(&self) -> usize {
-		3
-	}
-	fn n_out(&self) -> usize {
-		2
-	}
-	fn scratch(&self) -> usize {
-		0
-	}
-	fn map<T: FieldOps<Scalar = B128> + Mul<B128, Output = T>>(
-		&self,
-		lo: &[T],
-		hi: &[T],
-		_: &mut [T],
-		out: &mut [T],
-	) {
-		out[0] = lo[self.0].clone();
-		out[1] = hi[self.0].clone();
-	}
-}
-
 fn check_tensor_expand<C: Compute<B128>>(c: &C) {
 	let point = random_scalars::<B128>(&mut rng(), 7);
 	let got = download(c, &c.exec(c.tensor_expand(&point)));
-	assert_eq!(got, binius_math::multilinear::eq::eq_ind_partial_eval_scalars(&point));
+	assert_eq!(got, eq_ind_partial_eval_scalars(&point));
 }
 
 fn check_inner_product_and_evaluate<C: Compute<B128>>(c: &C) {
@@ -131,6 +101,7 @@ fn check_fold_highest_var<C: Compute<B128>>(c: &C) {
 fn check_fold_pair_map_reduce<C: Compute<B128>>(c: &C, log_ns: std::ops::RangeInclusive<usize>) {
 	let mut rng = rng();
 	let r = random_scalars::<B128>(&mut rng, 1)[0];
+	let comps = [BoundComposition::mul_constraint([0, 1, 2])];
 	for n in log_ns {
 		for (fold, weighted) in [(false, false), (false, true), (true, false), (true, true)] {
 			let len = 1 << (n + usize::from(fold));
@@ -141,28 +112,27 @@ fn check_fold_pair_map_reduce<C: Compute<B128>>(c: &C, log_ns: std::ops::RangeIn
 				&mut dev,
 				fold.then_some(r),
 				weighted.then_some(point.as_slice()),
-				RoundKernel(Composition::MulConstraint),
+				&comps,
 			));
 
 			let folded = |col: &Vec<B128>| -> Vec<B128> {
 				if !fold {
 					return col.clone();
 				}
-				let half = col.len() / 2;
-				(0..half)
-					.map(|i| col[i] + r * (col[i + half] - col[i]))
-					.collect()
+				let mut out = col.clone();
+				reference::fold_highest_var(&mut out, r);
+				out
 			};
 			let [a, b, cc] = [a, b, cc].map(|col| folded(&col));
 			let half = a.len() / 2;
-			let eq = binius_math::multilinear::eq::eq_ind_partial_eval_scalars(&point);
+			let eq = eq_ind_partial_eval_scalars(&point);
 			let (mut y1, mut y_inf) = (B128::ZERO, B128::ZERO);
 			for i in 0..half {
 				let w = if weighted { eq[i] } else { B128::ONE };
 				y1 += w * (a[i + half] * b[i + half] - cc[i + half]);
 				y_inf += w * (a[i] + a[i + half]) * (b[i] + b[i + half]);
 			}
-			assert_eq!(got, [y1, y_inf], "n = {n}, fold = {fold}, weighted = {weighted}");
+			assert_eq!(got, vec![vec![y1, y_inf]], "n = {n}, fold = {fold}, weighted = {weighted}");
 			if fold {
 				let Column::Owned(v) = &dev[0] else {
 					panic!("expected folded column to be owned");
@@ -173,66 +143,59 @@ fn check_fold_pair_map_reduce<C: Compute<B128>>(c: &C, log_ns: std::ops::RangeIn
 	}
 }
 
-/// Two kernels (a pair, and a `Vec`) in one pass give the concatenated single-kernel outputs.
-fn check_multi_kernel<C: Compute<B128>>(c: &C) {
+/// Multiple compositions (all four `Composition` variants) in one pass match the scalar reference,
+/// both unweighted and eq-weighted.
+fn check_multi_composition<C: Compute<B128>>(c: &C) {
 	let mut rng = rng();
 	let n = 8;
-	let cols: Vec<Vec<B128>> = (0..3).map(|_| random_scalars(&mut rng, 1 << n)).collect();
+	let cols: Vec<Vec<B128>> = (0..4).map(|_| random_scalars(&mut rng, 1 << n)).collect();
 	let point = random_scalars::<B128>(&mut rng, n - 1);
 	let mut dev = upload(c, &cols.iter().collect::<Vec<_>>());
-	let kernel =
-		(RoundKernel(Composition::MulConstraint), (0..3).map(HalfSums).collect::<Vec<_>>());
+	let comps = [
+		BoundComposition::mul_constraint([0, 1, 2]),
+		BoundComposition::bivariate_product([2, 3]),
+		BoundComposition::frac_add_numerator([0, 1, 2, 3]),
+		BoundComposition::identity(0),
+		BoundComposition::identity(3),
+	];
+	let views: Vec<&[B128]> = cols.iter().map(Vec::as_slice).collect();
 	for eq in [None, Some(point.as_slice())] {
-		let got = c.exec(c.fold_pair_map_reduce(&mut dev, None, eq, &kernel));
-		assert_eq!(got.len(), 2 + 6);
-		let eq_vals = eq.map(binius_math::multilinear::eq::eq_ind_partial_eval_scalars);
-		let w = |i: usize| eq_vals.as_ref().map_or(B128::ONE, |e| e[i]);
-		for j in 0..3 {
-			let half = 1 << (n - 1);
-			let (lo, hi): (B128, B128) = (
-				(0..half).map(|i| w(i) * cols[j][i]).sum(),
-				(0..half).map(|i| w(i) * cols[j][i + half]).sum(),
-			);
-			assert_eq!(got[2 + 2 * j..4 + 2 * j], [lo, hi]);
-		}
+		let got = c.exec(c.fold_pair_map_reduce(&mut dev, None, eq, &comps));
+		let want = reference::pair_map_reduce(&views, eq, &comps);
+		assert_eq!(got, want);
 	}
 }
 
 /// A column of the wrong length must panic, not be treated as broadcast.
 fn wrong_length_column<C: Compute<B128>>(c: &C) {
 	let mut cols = upload(c, &[&vec![B128::ONE; 8], &vec![B128::ONE; 2]]);
-	c.exec(c.fold_pair_map_reduce(
-		&mut cols,
-		None,
-		None,
-		RoundKernel(Composition::BivariateProduct),
-	));
+	let comps = [BoundComposition::bivariate_product([0, 1])];
+	c.exec(c.fold_pair_map_reduce(&mut cols, None, None, &comps));
 }
 
-/// Evaluates `comp` along a line at `comp.degree() + 2` points and checks the degree is exactly
-/// `comp.degree()` and the leading coefficient is `eval_infinity` at the direction `lo + hi`.
+/// Evaluates `comp` along a random line `lo + x * (lo + hi)` and verifies that `degree()` and
+/// `eval_infinity()` match the line polynomial at a random challenge `x`.
 fn check_degree(comp: Composition) {
 	let mut rng = rng();
 	let lo = random_scalars::<B128>(&mut rng, comp.n_in());
 	let hi = random_scalars::<B128>(&mut rng, comp.n_in());
-	let xs: Vec<B128> = [B128::ZERO, B128::ONE]
-		.into_iter()
-		.chain(sumcheck::extra_points(comp.degree() + 2))
-		.collect();
-	let ys: Vec<B128> = xs
-		.iter()
-		.map(|&x| {
-			let line: Vec<B128> = (0..comp.n_in())
-				.map(|i| lo[i] + x * (lo[i] + hi[i]))
-				.collect();
-			comp.eval(&line)
-		})
-		.collect();
-	let coeffs = sumcheck::interpolate(&xs, &ys);
-	assert_eq!(coeffs[comp.degree() + 1], B128::ZERO, "degree exceeds comp.degree()");
 	let dir: Vec<B128> = (0..comp.n_in()).map(|i| lo[i] + hi[i]).collect();
-	assert_ne!(coeffs[comp.degree()], B128::ZERO, "degree is below comp.degree()");
-	assert_eq!(coeffs[comp.degree()], comp.eval_infinity(&dir));
+	let y0 = comp.eval(&lo);
+	let y1 = comp.eval(&hi);
+	let y_inf = comp.eval_infinity(&dir);
+
+	let x = random_scalars::<B128>(&mut rng, 1)[0];
+	let at_x: Vec<B128> = (0..comp.n_in()).map(|i| lo[i] + x * dir[i]).collect();
+	let got = comp.eval(&at_x);
+	let expected = match comp.degree() {
+		1 => y0 + (y1 - y0) * x,
+		2 => {
+			assert_ne!(y_inf, B128::ZERO, "degree is below 2");
+			y0 + (y1 - y0 - y_inf) * x + y_inf * x * x
+		}
+		d => unreachable!("unexpected degree {d}"),
+	};
+	assert_eq!(got, expected);
 }
 
 #[test]
@@ -241,7 +204,6 @@ fn composition_degrees() {
 	check_degree(Composition::BivariateProduct);
 	check_degree(Composition::MulConstraint);
 	check_degree(Composition::FracAddNumerator);
-	check_degree(Composition::EqMulConstraint);
 
 	// Independent formula check for each variant (guards against shared bugs in
 	// eval/eval_infinity).
@@ -250,65 +212,6 @@ fn composition_degrees() {
 	assert_eq!(Composition::BivariateProduct.eval(&x[..2]), x[0] * x[1]);
 	assert_eq!(Composition::MulConstraint.eval(&x[..3]), x[0] * x[1] - x[2]);
 	assert_eq!(Composition::FracAddNumerator.eval(&x), x[0] * x[3] + x[1] * x[2]);
-	assert_eq!(Composition::EqMulConstraint.eval(&x), x[0] * (x[1] * x[2] - x[3]));
-}
-
-/// Repeated squaring and non-trivial `square_transpose` through `FieldOps` match across all
-/// backends (regression guard for `FakeDeviceCompute`'s symbolic `Square` and `square_transpose`).
-#[test]
-fn field_ops_square_and_transpose_match_backends() {
-	use binius_field::{BinaryField1b, ExtensionField, arithmetic_traits::Square};
-
-	struct SquareAndTranspose;
-
-	impl PairKernel<B128> for SquareAndTranspose {
-		fn n_in(&self) -> usize {
-			1
-		}
-		fn n_out(&self) -> usize {
-			2
-		}
-		fn scratch(&self) -> usize {
-			0
-		}
-		fn map<T: FieldOps<Scalar = B128> + Mul<B128, Output = T>>(
-			&self,
-			lo: &[T],
-			hi: &[T],
-			_: &mut [T],
-			out: &mut [T],
-		) {
-			let mut v = lo[0].clone() + &hi[0];
-			// 30 repeated squares would be 2^30 nodes without a dedicated Square node.
-			for _ in 0..30 {
-				v = Square::square(v);
-			}
-			let degree = <B128 as ExtensionField<BinaryField1b>>::DEGREE;
-			let mut elems: Vec<T> = (0..degree)
-				.map(|i| {
-					let basis = <B128 as ExtensionField<BinaryField1b>>::basis(i);
-					lo[0].clone() * basis + &hi[0]
-				})
-				.collect();
-			// 3 chained degree-128 transposes would be 128^3 evaluations without DAG caching.
-			for _ in 0..3 {
-				T::square_transpose::<BinaryField1b>(&mut elems);
-				elems[0] = elems[0].clone() + &lo[0];
-			}
-			out[0] = v;
-			out[1] = elems[0].clone() + &elems[degree - 1];
-		}
-	}
-
-	fn run<C: Compute<B128>>(c: &C, col: &Vec<B128>) -> Vec<B128> {
-		let mut cols = upload(c, &[col]);
-		c.exec(c.fold_pair_map_reduce(&mut cols, None, None, SquareAndTranspose))
-	}
-
-	let col = random_scalars::<B128>(&mut rng(), 1 << 5);
-	let ref_out = run(&ReferenceCompute, &col);
-	assert_eq!(run(&Simd::new(), &col), ref_out);
-	assert_eq!(run(&FakeDeviceCompute::<B128>::default(), &col), ref_out);
 }
 
 fn run_ops<C: Compute<B128>>(c: &C) {
@@ -317,7 +220,7 @@ fn run_ops<C: Compute<B128>>(c: &C) {
 	check_fold_words(c);
 	check_fold_highest_var(c);
 	check_fold_pair_map_reduce(c, 1..=6);
-	check_multi_kernel(c);
+	check_multi_composition(c);
 }
 
 #[test]
@@ -364,7 +267,7 @@ fn ops_fake_device() {
 type Transcript = ProverTranscript<HasherChallenger<sha2::Sha256>>;
 
 /// Verifies the proof with the real verifier; returns the evaluation point (lowest variable
-/// first), the final column evaluations, and the verifier's reduced evaluation.
+/// first) and the verifier's reduced evaluation.
 fn verify_proof(
 	mut transcript: Transcript,
 	evals: &[B128],
@@ -399,60 +302,18 @@ fn bivariate_product<C: Compute<B128>>(c: &C) {
 	assert_eq!(evals[1], evaluate(&FieldBuffer::<B128>::from_values(&b), &point));
 }
 
-fn mlecheck<C: Compute<B128>>(c: &C) {
-	let n = 10;
-	let mut rng = rng();
-	let point = random_scalars::<B128>(&mut rng, n);
-	let weights: [[B128; Word::BITS]; 2] = [0, 1].map(|_| {
-		random_scalars::<B128>(&mut rng, Word::BITS)
-			.try_into()
-			.unwrap()
-	});
-	let words: Vec<Vec<Word>> = (0..2).map(|_| random_words(&mut rng, 1 << n)).collect();
-	let word_devs: Vec<C::WordVec> = words.iter().map(|w| c.copy_words_from_host(w)).collect();
-
-	// One exec builds the eq tensor and both folded columns.
-	let (eq, (a, b)) = c.exec(c.join(
-		c.tensor_expand(&point),
-		c.join(
-			c.fold_words(c.as_word_slice(&word_devs[0]), &weights[0]),
-			c.fold_words(c.as_word_slice(&word_devs[1]), &weights[1]),
-		),
-	));
-	let ab = c.exec(c.join_all(vec![
-		c.to_host(Column::Borrowed(c.as_slice(&a))),
-		c.to_host(Column::Borrowed(c.as_slice(&b))),
-	]));
-	let prod: Vec<B128> = ab[0].iter().zip(&ab[1]).map(|(&x, &y)| x * y).collect();
-	// c = a * b is computed on the host and uploaded.
-	let cols = vec![eq, a, b, c.copy_field_from_host(&prod)];
-
-	let claim = B128::ZERO;
-	let mut transcript = Transcript::new(Default::default());
-	let (challenges, evals) =
-		sumcheck::prove(c, Composition::EqMulConstraint, n, cols, claim, &mut transcript);
-	let (rho, eval) = verify_proof(transcript, &evals, &challenges, 3, claim);
-
-	assert_eq!(eval, evals[0] * (evals[1] * evals[2] - evals[3]));
-	assert_eq!(evals[0], eq_ind(&point, &rho));
-	assert_eq!(evals[1], evaluate(&FieldBuffer::<B128>::from_values(&ab[0]), &rho));
-	assert_eq!(evals[2], evaluate(&FieldBuffer::<B128>::from_values(&ab[1]), &rho));
-}
-
 /// Gruen-factored MLE-check of `sum_x eq(point, x) (a b - c)` with a random, unsatisfied `c`.
 fn gruen_mlecheck<C: Compute<B128>>(c: &C) {
 	let n = 10;
 	let mut rng = rng();
 	let point = random_scalars::<B128>(&mut rng, n);
 	let [a, b, cc] = [0, 1, 2].map(|_| random_scalars::<B128>(&mut rng, 1 << n));
-	let eq = binius_math::multilinear::eq::eq_ind_partial_eval_scalars(&point);
+	let eq = eq_ind_partial_eval_scalars(&point);
 	let claim: B128 = (0..1 << n).map(|i| eq[i] * (a[i] * b[i] - cc[i])).sum();
-	let kernel = quadratic(Composition::MulConstraint, 3, vec![0, 1, 2]);
 	let prover = ComputeMleCheckProver::new(
 		c,
 		upload(c, &[&a, &b, &cc]),
-		kernel,
-		vec![(claim, 2)],
+		vec![(claim, BoundComposition::mul_constraint([0, 1, 2]))],
 		point.clone(),
 	);
 
@@ -476,14 +337,12 @@ fn gruen_mlecheck<C: Compute<B128>>(c: &C) {
 #[test]
 fn sumcheck_reference() {
 	bivariate_product(&ReferenceCompute);
-	mlecheck(&ReferenceCompute);
 	gruen_mlecheck(&ReferenceCompute);
 }
 
 #[test]
 fn sumcheck_simd() {
 	bivariate_product(&Simd::new());
-	mlecheck(&Simd::new());
 	gruen_mlecheck(&Simd::new());
 }
 
@@ -513,19 +372,6 @@ fn sumcheck_fake_device_counts() {
 	println!("bivariate product: {s:?}");
 
 	let device = FakeDeviceCompute::<B128>::default();
-	mlecheck(&device);
-	let s = device.stats();
-	// Setup: 2 word uploads + the c upload, and a download of a and b. Then n + 1 execs of
-	// O(degree) scalars each, plus the 4 final evaluations.
-	assert_eq!((s.h2d_calls, s.h2d_elems), (3, 3 << n));
-	assert_eq!(s.execs, 2 + n + 1);
-	assert_eq!(s.d2h_elems, (2 << n) + n * 3 + 4);
-	// Execs 0 (setup) and 1 (download) precede the sumcheck.
-	assert_eq!(s.per_exec[0].launches, 3);
-	assert_rounds(&s.per_exec[2..], 1, 1, 4);
-	println!("mlecheck: {s:?}");
-
-	let device = FakeDeviceCompute::<B128>::default();
 	gruen_mlecheck(&device);
 	let s = device.stats();
 	// Eq lives inside the op: one launch per round, like the plain sumcheck.
@@ -534,6 +380,58 @@ fn sumcheck_fake_device_counts() {
 	assert_eq!(s.d2h_elems, n * 2 + 3);
 	assert_rounds(&s.per_exec, 1, 1, 3);
 	println!("gruen mlecheck: {s:?}");
+}
+
+#[test]
+fn fake_device_empty_compositions_has_no_d2h_or_hidden_sync() {
+	let mut rng = rng();
+	let col = random_scalars::<B128>(&mut rng, 1 << 4);
+	let r = random_scalars::<B128>(&mut rng, 1)[0];
+	let device = FakeDeviceCompute::<B128>::default();
+	let mut cols = upload(&device, &[&col]);
+	let point = [r];
+	let out = device.exec(device.then(
+		device.fold_pair_map_reduce(&mut cols, Some(r), None, &[]),
+		|evals| {
+			assert!(evals.is_empty());
+			device.tensor_expand(&point)
+		},
+	));
+	let s = device.stats();
+	assert_eq!(s.d2h_calls, 0);
+	assert_eq!(s.d2h_elems, 0);
+	assert_eq!(s.hidden_syncs, 0);
+	assert_eq!(s.per_exec[0].hidden_syncs, 0);
+	let mut want = col;
+	reference::fold_highest_var(&mut want, r);
+	let Column::Owned(folded) = &cols[0] else {
+		panic!("expected owned column");
+	};
+	assert_eq!(download(&device, folded), want);
+	assert_eq!(download(&device, &out), eq_ind_partial_eval_scalars(&[r]));
+}
+
+#[test]
+#[should_panic(expected = "out of bounds")]
+fn out_of_bounds_column_index_panics() {
+	let simd = Simd::new();
+	let mut cols = upload(&simd, &[&vec![B128::ONE; 1 << 5]]);
+	let comps = [BoundComposition::bivariate_product([0, 1])];
+	simd.exec(simd.fold_pair_map_reduce(&mut cols, None, None, &comps));
+}
+
+#[test]
+#[should_panic(expected = "eq_point must have n - 1 coordinates")]
+fn wrong_eq_point_len_fused_simd_panics() {
+	let simd = Simd::new();
+	let mut cols = upload(&simd, &[&vec![B128::ONE; 1 << 6], &vec![B128::ONE; 1 << 6]]);
+	let comps = [BoundComposition::bivariate_product([0, 1])];
+	simd.exec(simd.fold_pair_map_reduce(
+		&mut cols,
+		Some(B128::ONE),
+		Some(&[B128::ZERO; 2]),
+		&comps,
+	));
 }
 
 #[test]
