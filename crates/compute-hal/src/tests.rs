@@ -28,7 +28,7 @@ fn rng() -> StdRng {
 }
 
 fn download<C: Compute<B128>>(c: &C, v: &C::FieldVec) -> Vec<B128> {
-	c.exec(c.to_host(c.as_slice(v)))
+	c.exec(c.to_host(Column::Borrowed(c.as_slice(v))))
 }
 
 /// Uploads `cols` as owned columns.
@@ -109,18 +109,21 @@ fn check_fold_highest_var<C: Compute<B128>>(c: &C) {
 	let mut rng = rng();
 	let r = random_scalars::<B128>(&mut rng, 1)[0];
 	let cols: Vec<Vec<B128>> = (0..2).map(|_| random_scalars(&mut rng, 1 << 6)).collect();
-	let mut dev = upload(c, &cols.iter().collect::<Vec<_>>());
-	let folds = dev
-		.iter_mut()
-		.map(|col| c.fold_highest_var(col, r))
-		.collect();
-	c.exec(c.join_all(folds));
-	for (col, dev) in cols.into_iter().zip(&dev) {
-		let got = download(c, dev.owned());
-		let mut want = col;
+	let owned = c.copy_field_from_host(&cols[0]);
+	let lent = c.copy_field_from_host(&cols[1]);
+	let folds = vec![
+		c.fold_highest_var(Column::Owned(owned), r),
+		c.fold_highest_var(Column::Borrowed(c.as_slice(&lent)), r),
+	];
+	let folded = c.exec(c.join_all(folds));
+	for (col, dev) in cols.iter().zip(&folded) {
+		let got = download(c, dev);
+		let mut want = col.clone();
 		reference::fold_highest_var(&mut want, r);
 		assert_eq!(got, want);
 	}
+	// The borrowed input column must remain intact.
+	assert_eq!(download(c, &lent), cols[1]);
 }
 
 /// `fold_pair_map_reduce` of `[a, b, c]` against a direct sum over the hypercube, for post-fold
@@ -161,7 +164,10 @@ fn check_fold_pair_map_reduce<C: Compute<B128>>(c: &C, log_ns: std::ops::RangeIn
 			}
 			assert_eq!(got, [y1, y_inf], "n = {n}, fold = {fold}, weighted = {weighted}");
 			if fold {
-				assert_eq!(download(c, dev[0].owned()), a);
+				let Column::Owned(v) = &dev[0] else {
+					panic!("expected folded column to be owned");
+				};
+				assert_eq!(download(c, v), a);
 			}
 		}
 	}
@@ -413,7 +419,10 @@ fn mlecheck<C: Compute<B128>>(c: &C) {
 			c.fold_words(c.as_word_slice(&word_devs[1]), &weights[1]),
 		),
 	));
-	let ab = c.exec(c.join_all(vec![c.to_host(c.as_slice(&a)), c.to_host(c.as_slice(&b))]));
+	let ab = c.exec(c.join_all(vec![
+		c.to_host(Column::Borrowed(c.as_slice(&a))),
+		c.to_host(Column::Borrowed(c.as_slice(&b))),
+	]));
 	let prod: Vec<B128> = ab[0].iter().zip(&ab[1]).map(|(&x, &y)| x * y).collect();
 	// c = a * b is computed on the host and uploaded.
 	let cols = vec![eq, a, b, c.copy_field_from_host(&prod)];
@@ -533,7 +542,7 @@ fn fake_device_counts_hidden_sync() {
 	let col = device.copy_field_from_host(&[B128::ONE; 4]);
 	let ip = device.inner_product(device.as_slice(&col), device.as_slice(&col));
 	// The closure runs while the inner product's scalar is pending on the device.
-	device.exec(device.then(ip, |_| device.to_host(device.as_slice(&col))));
+	device.exec(device.then(ip, |_| device.to_host(Column::Borrowed(device.as_slice(&col)))));
 	let s = device.stats();
 	assert_eq!(s.hidden_syncs, 1);
 	assert_eq!(

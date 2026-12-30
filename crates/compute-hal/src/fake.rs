@@ -191,14 +191,14 @@ impl<F: BinaryField> Compute<F> for FakeDeviceCompute<F> {
 		}
 	}
 
-	fn to_host<'a>(&self, v: FakeSlice<'a>) -> Lazy<'a, Vec<F>>
+	fn to_host<'a>(&self, v: Column<FakeVec, FakeSlice<'a>>) -> Lazy<'a, Vec<F>>
 	where
 		Self: 'a,
 	{
 		let arena = self.arena.clone();
 		Box::new(move || {
 			let mut arena = arena.lock().unwrap();
-			let out = arena.fields[v.id].clone();
+			let out = arena.fields[id(&v)].clone();
 			arena.stats.d2h_calls += 1;
 			arena.stats.d2h_elems += out.len();
 			arena.pending_scalars += 1;
@@ -253,19 +253,25 @@ impl<F: BinaryField> Compute<F> for FakeDeviceCompute<F> {
 		})
 	}
 
-	fn fold_highest_var<'a, 's: 'a>(
-		&self,
-		col: &'a mut Column<FakeVec, FakeSlice<'s>>,
-		r: F,
-	) -> Lazy<'a, &'a mut Column<FakeVec, FakeSlice<'s>>>
+	fn fold_highest_var<'a>(&self, col: Column<FakeVec, FakeSlice<'a>>, r: F) -> Lazy<'a, FakeVec>
 	where
 		Self: 'a,
 	{
 		let arena = self.arena.clone();
 		Box::new(move || {
 			let mut arena = launch(&arena);
-			fold_col(&mut arena, col, r);
-			col
+			match col {
+				Column::Owned(mut v) => {
+					reference::fold_highest_var(&mut arena.fields[v.id], r);
+					v.log_len -= 1;
+					v
+				}
+				Column::Borrowed(s) => {
+					let mut values = arena.fields[s.id].clone();
+					reference::fold_highest_var(&mut values, r);
+					push(&mut arena, values)
+				}
+			}
 		})
 	}
 

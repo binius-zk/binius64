@@ -182,16 +182,6 @@ pub enum Column<V, S> {
 	Borrowed(S),
 }
 
-impl<V, S> Column<V, S> {
-	/// The owned buffer. Panics on a lent column, which no fold has replaced yet.
-	pub fn owned(&self) -> &V {
-		match self {
-			Self::Owned(v) => v,
-			Self::Borrowed(_) => panic!("column is still borrowed; fold it first"),
-		}
-	}
-}
-
 /// The future type every backend in this crate uses: a boxed closure run by `exec`.
 pub type Lazy<'a, T> = Box<dyn FnOnce() -> T + Send + 'a>;
 
@@ -225,7 +215,10 @@ pub trait Compute<F: BinaryField>: Sync {
 	fn as_word_slice<'a>(&self, v: &'a Self::WordVec) -> Self::WordSlice<'a>;
 
 	/// Downloads a column to the host. The only way host code can observe field data.
-	fn to_host<'a>(&self, v: Self::FieldSlice<'a>) -> Self::Future<'a, Vec<F>>
+	fn to_host<'a>(
+		&self,
+		v: Column<Self::FieldVec, Self::FieldSlice<'a>>,
+	) -> Self::Future<'a, Vec<F>>
 	where
 		Self: 'a;
 	/// The equality-indicator tensor of `point` (`eq_ind_partial_eval`).
@@ -256,13 +249,12 @@ pub trait Compute<F: BinaryField>: Sync {
 	) -> Self::Future<'a, Self::FieldVec>
 	where
 		Self: 'a;
-	/// Binds the highest variable of `col` to `r`; the column loses one variable and is
-	/// [`Column::Owned`] afterwards. Returns the column, so a following `then` can read it.
-	fn fold_highest_var<'a, 's: 'a>(
+	/// Binds the highest variable of `col` to `r`, returning the half-size owned buffer.
+	fn fold_highest_var<'a>(
 		&self,
-		col: &'a mut Column<Self::FieldVec, Self::FieldSlice<'s>>,
+		col: Column<Self::FieldVec, Self::FieldSlice<'a>>,
 		r: F,
-	) -> Self::Future<'a, &'a mut Column<Self::FieldVec, Self::FieldSlice<'s>>>
+	) -> Self::Future<'a, Self::FieldVec>
 	where
 		Self: 'a;
 	/// One sumcheck round in one op: folds the columns by `r` (if `Some`), then, for every

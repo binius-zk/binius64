@@ -156,22 +156,21 @@ where
 		challenges.push(r);
 	}
 
-	let finals = read_folded(compute, &mut cols, *challenges.last().expect("n_vars > 0"));
+	let finals = read_folded(compute, cols, *challenges.last().expect("n_vars > 0"));
 	(challenges, finals)
 }
 
 /// Folds `cols` by `r` and reads their (constant) values, in one `exec`.
 pub(crate) fn read_folded<'s, F: BinaryField, C: Compute<F>>(
-	compute: &C,
-	cols: &mut [Column<C::FieldVec, C::FieldSlice<'s>>],
+	compute: &'s C,
+	cols: Vec<Column<C::FieldVec, C::FieldSlice<'s>>>,
 	r: F,
 ) -> Vec<F> {
 	let reads = cols
-		.iter_mut()
+		.into_iter()
 		.map(|col| {
-			compute.then(compute.fold_highest_var(col, r), |col| {
-				let col: &Column<_, _> = col;
-				compute.to_host(compute.as_slice(col.owned()))
+			compute.then(compute.fold_highest_var(col, r), |folded| {
+				compute.to_host(Column::Owned(folded))
 			})
 		})
 		.collect();

@@ -177,7 +177,7 @@ fn check_single<C: Compute<F>>(c: &C) {
 		let got = run(hal(c, lent.then_some(&dev), &i, evals), !evals);
 		assert_eq!(got, want, "n = {n}, evals = {evals}, lent = {lent}");
 		// A lent column is read, never consumed or overwritten.
-		assert_eq!(c.exec(c.to_host(c.as_slice(&dev))), i.cols[2]);
+		assert_eq!(c.exec(c.to_host(Column::Borrowed(c.as_slice(&dev)))), i.cols[2]);
 	}
 }
 

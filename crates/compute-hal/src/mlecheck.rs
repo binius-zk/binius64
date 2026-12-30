@@ -165,9 +165,9 @@ impl<F: BinaryField, C: Compute<F>, K: PairKernel<F>> MleCheckProver<F>
 		self.n_vars -= 1;
 	}
 
-	fn finish(mut self) -> Vec<F> {
+	fn finish(self) -> Vec<F> {
 		let r = self.challenge.expect("finish called before any fold");
-		read_folded(self.compute, &mut self.cols, r)
+		read_folded(self.compute, self.cols, r)
 	}
 
 	fn eval_point(&self) -> &[F] {

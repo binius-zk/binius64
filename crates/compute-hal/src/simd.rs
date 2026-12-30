@@ -350,11 +350,14 @@ impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for SimdCompute<P> 
 		v
 	}
 
-	fn to_host<'a>(&self, v: FieldSlice<'a, P>) -> Lazy<'a, Vec<P::Scalar>>
+	fn to_host<'a>(&self, v: Column<FieldBuffer<P>, FieldSlice<'a, P>>) -> Lazy<'a, Vec<P::Scalar>>
 	where
 		Self: 'a,
 	{
-		Box::new(move || v.iter_scalars().collect())
+		Box::new(move || match v {
+			Column::Owned(v) => v.iter_scalars().collect(),
+			Column::Borrowed(s) => s.iter_scalars().collect(),
+		})
 	}
 
 	fn tensor_expand<'a>(&self, point: &'a [P::Scalar]) -> Lazy<'a, FieldBuffer<P>> {
@@ -393,17 +396,20 @@ impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for SimdCompute<P> 
 		})
 	}
 
-	fn fold_highest_var<'a, 's: 'a>(
+	fn fold_highest_var<'a>(
 		&self,
-		col: &'a mut Column<FieldBuffer<P>, FieldSlice<'s, P>>,
+		col: Column<FieldBuffer<P>, FieldSlice<'a, P>>,
 		r: P::Scalar,
-	) -> Lazy<'a, &'a mut Column<FieldBuffer<P>, FieldSlice<'s, P>>>
+	) -> Lazy<'a, FieldBuffer<P>>
 	where
 		Self: 'a,
 	{
-		Box::new(move || {
-			fold_col(col, r);
-			col
+		Box::new(move || match col {
+			Column::Owned(mut v) => {
+				fold_highest_var_inplace(&mut v, r);
+				v
+			}
+			Column::Borrowed(s) => fold_highest_var(&GlobalAllocator, &s, r),
 		})
 	}
 

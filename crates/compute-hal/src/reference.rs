@@ -103,7 +103,23 @@ fn view<'x, F>(col: &'x Column<Vec<F>, &[F]>) -> &'x [F] {
 	}
 }
 
-/// Binds the highest variable of `col`; a borrowed column becomes a fresh owned one.
+/// Binds the highest variable of `col`, returning a half-size owned buffer.
+fn fold_col_owned<F: BinaryField>(col: Column<Vec<F>, &[F]>, r: F) -> Vec<F> {
+	match col {
+		Column::Owned(mut v) => {
+			fold_highest_var(&mut v, r);
+			v
+		}
+		Column::Borrowed(s) => {
+			let half = s.len() / 2;
+			iter::zip(&s[..half], &s[half..])
+				.map(|(&lo, &hi)| extrapolate_line(lo, hi, r))
+				.collect()
+		}
+	}
+}
+
+/// Binds the highest variable of `col` in place; a borrowed column becomes a fresh owned one.
 fn fold_col<F: BinaryField>(col: &mut Column<Vec<F>, &[F]>, r: F) {
 	match col {
 		Column::Owned(v) => fold_highest_var(v, r),
@@ -146,11 +162,14 @@ impl<F: BinaryField> Compute<F> for ReferenceCompute {
 		v
 	}
 
-	fn to_host<'a>(&self, v: &'a [F]) -> Lazy<'a, Vec<F>>
+	fn to_host<'a>(&self, v: Column<Vec<F>, &'a [F]>) -> Lazy<'a, Vec<F>>
 	where
 		Self: 'a,
 	{
-		Box::new(move || v.to_vec())
+		Box::new(move || match v {
+			Column::Owned(v) => v,
+			Column::Borrowed(s) => s.to_vec(),
+		})
 	}
 
 	fn tensor_expand<'a>(&self, point: &'a [F]) -> Lazy<'a, Vec<F>> {
@@ -176,18 +195,11 @@ impl<F: BinaryField> Compute<F> for ReferenceCompute {
 		Box::new(move || fold_words(words, &weights))
 	}
 
-	fn fold_highest_var<'a, 's: 'a>(
-		&self,
-		col: &'a mut Column<Vec<F>, &'s [F]>,
-		r: F,
-	) -> Lazy<'a, &'a mut Column<Vec<F>, &'s [F]>>
+	fn fold_highest_var<'a>(&self, col: Column<Vec<F>, &'a [F]>, r: F) -> Lazy<'a, Vec<F>>
 	where
 		Self: 'a,
 	{
-		Box::new(move || {
-			fold_col(col, r);
-			col
-		})
+		Box::new(move || fold_col_owned(col, r))
 	}
 
 	fn fold_pair_map_reduce<'a, 's: 'a, K: PairKernel<F> + 'a>(
