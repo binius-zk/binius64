@@ -147,7 +147,11 @@ fn check_fold_highest_var<C: Compute<B128>>(c: &C) {
 	let r = random_scalars::<B128>(&mut rng, 1)[0];
 	let cols: Vec<Vec<B128>> = (0..2).map(|_| random_scalars(&mut rng, 1 << 6)).collect();
 	let mut dev = upload(c, &cols.iter().collect::<Vec<_>>());
-	c.exec(c.fold_highest_var(&mut dev, r));
+	let folds = dev
+		.iter_mut()
+		.map(|col| c.fold_highest_var(col, r))
+		.collect();
+	c.exec(c.join_all(folds));
 	for (col, dev) in cols.into_iter().zip(&dev) {
 		let got = download(c, dev.owned());
 		let mut want = col;
@@ -171,7 +175,7 @@ fn check_fold_pair_map_reduce<C: Compute<B128>>(c: &C, log_ns: std::ops::RangeIn
 				&mut dev,
 				fold.then_some(r),
 				weighted.then_some(point.as_slice()),
-				&RoundKernel(&AndC),
+				RoundKernel(&AndC),
 			));
 
 			let folded = |col: &Vec<B128>| -> Vec<B128> {
@@ -227,7 +231,7 @@ fn check_multi_kernel<C: Compute<B128>>(c: &C) {
 /// A column of the wrong length must panic, not be treated as broadcast.
 fn wrong_length_column<C: Compute<B128>>(c: &C) {
 	let mut cols = upload(c, &[&vec![B128::ONE; 8], &vec![B128::ONE; 2]]);
-	c.exec(c.fold_pair_map_reduce(&mut cols, None, None, &RoundKernel(&Product)));
+	c.exec(c.fold_pair_map_reduce(&mut cols, None, None, RoundKernel(&Product)));
 }
 
 /// Evaluates `Comp` along a line at `DEGREE + 2` points and checks the degree is exactly `DEGREE`
@@ -435,13 +439,14 @@ fn sumcheck_simd() {
 }
 
 /// Asserts one exec per round with no hidden syncs: `first` launches in the first round exec,
-/// `rest` in the others, and 1 in the final fold-and-read exec.
-fn assert_rounds(per_exec: &[ExecStats], first: usize, rest: usize) {
+/// `rest` in the others, and `last_launches` (one `fold_highest_var` per column) in the final
+/// fold-and-read exec.
+fn assert_rounds(per_exec: &[ExecStats], first: usize, rest: usize, last_launches: usize) {
 	let (last, rounds) = per_exec.split_last().unwrap();
 	assert!(per_exec.iter().all(|e| e.hidden_syncs == 0), "{per_exec:?}");
 	assert_eq!(rounds[0].launches, first);
 	assert!(rounds[1..].iter().all(|e| e.launches == rest), "{per_exec:?}");
-	assert_eq!(last.launches, 1);
+	assert_eq!(last.launches, last_launches);
 }
 
 #[test]
@@ -453,9 +458,9 @@ fn sumcheck_fake_device_counts() {
 	// Two uploads of 2^n; each round and the final read is one exec; no bulk copies after setup.
 	assert_eq!((s.h2d_calls, s.h2d_elems), (2, 2 << n));
 	assert_eq!(s.execs, n + 1);
-	assert_eq!(s.launches, n + 1);
+	assert_eq!(s.launches, n + 2);
 	assert_eq!((s.d2h_calls, s.d2h_elems), (n + 2, n * 2 + 2));
-	assert_rounds(&s.per_exec, 1, 1);
+	assert_rounds(&s.per_exec, 1, 1, 2);
 	println!("bivariate product: {s:?}");
 
 	let device = FakeDeviceCompute::<B128>::default();
@@ -468,7 +473,7 @@ fn sumcheck_fake_device_counts() {
 	assert_eq!(s.d2h_elems, (2 << n) + n * 3 + 4);
 	// Execs 0 (setup) and 1 (download) precede the sumcheck.
 	assert_eq!(s.per_exec[0].launches, 3);
-	assert_rounds(&s.per_exec[2..], 1, 1);
+	assert_rounds(&s.per_exec[2..], 1, 1, 4);
 	println!("mlecheck: {s:?}");
 
 	let device = FakeDeviceCompute::<B128>::default();
@@ -478,7 +483,7 @@ fn sumcheck_fake_device_counts() {
 	assert_eq!(s.execs, n + 1);
 	assert_eq!((s.h2d_calls, s.h2d_elems), (3, 3 << n));
 	assert_eq!(s.d2h_elems, n * 2 + 3);
-	assert_rounds(&s.per_exec, 1, 1);
+	assert_rounds(&s.per_exec, 1, 1, 3);
 	println!("gruen mlecheck: {s:?}");
 }
 

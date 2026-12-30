@@ -269,14 +269,17 @@ fn fake_device_counts() {
 	run(hal(&device, Some(&lent), &i, true), false);
 	let s = device.stats();
 	assert_eq!(s.execs, n + 1);
-	assert_eq!(s.launches, n + 1);
+	assert_eq!(s.launches, n + cols);
 	assert_eq!(s.hidden_syncs, 0);
+	let (last, rounds) = s.per_exec.split_last().unwrap();
 	assert!(
-		s.per_exec
+		rounds
 			.iter()
 			.all(|e| e.launches == 1 && e.hidden_syncs == 0),
 		"{s:?}"
 	);
+	assert_eq!(last.launches, cols);
+	assert_eq!(last.hidden_syncs, 0);
 	// Uploads: the lent column and the two owned ones, once.
 	assert_eq!(s.h2d_elems, 3 << n);
 	assert_eq!(s.d2h_elems, n * slots + cols, "{s:?}");

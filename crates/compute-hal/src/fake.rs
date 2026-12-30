@@ -250,17 +250,17 @@ impl<F: BinaryField> Compute<F> for FakeDeviceCompute<F> {
 
 	fn fold_highest_var<'a, 's: 'a>(
 		&self,
-		cols: &'a mut [Column<FakeVec, FakeSlice<'s>>],
+		col: &'a mut Column<FakeVec, FakeSlice<'s>>,
 		r: F,
-	) -> Lazy<'a, &'a mut [Column<FakeVec, FakeSlice<'s>>]>
+	) -> Lazy<'a, &'a mut Column<FakeVec, FakeSlice<'s>>>
 	where
 		Self: 'a,
 	{
 		let arena = self.arena.clone();
 		Box::new(move || {
 			let mut arena = launch(&arena);
-			cols.iter_mut().for_each(|col| fold_col(&mut arena, col, r));
-			cols
+			fold_col(&mut arena, col, r);
+			col
 		})
 	}
 
@@ -269,7 +269,7 @@ impl<F: BinaryField> Compute<F> for FakeDeviceCompute<F> {
 		cols: &'a mut [Column<FakeVec, FakeSlice<'s>>],
 		r: Option<F>,
 		eq_point: Option<&'a [F]>,
-		kernel: &'a K,
+		kernel: K,
 	) -> Lazy<'a, Vec<F>>
 	where
 		Self: 'a,
@@ -333,11 +333,12 @@ impl<F: BinaryField> Compute<F> for FakeDeviceCompute<F> {
 	) -> Lazy<'a, B> {
 		let arena = self.arena.clone();
 		Box::new(move || {
+			let before = arena.lock().unwrap().pending_scalars;
 			let a = a();
 			{
 				let mut arena = arena.lock().unwrap();
-				if arena.pending_scalars > 0 {
-					arena.pending_scalars = 0;
+				if arena.pending_scalars > before {
+					arena.pending_scalars = before;
 					arena.stats.hidden_syncs += 1;
 					arena.cur.hidden_syncs += 1;
 				}

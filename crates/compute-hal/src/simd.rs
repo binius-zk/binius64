@@ -395,15 +395,15 @@ impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for SimdCompute<P> 
 
 	fn fold_highest_var<'a, 's: 'a>(
 		&self,
-		cols: &'a mut [Column<FieldBuffer<P>, FieldSlice<'s, P>>],
+		col: &'a mut Column<FieldBuffer<P>, FieldSlice<'s, P>>,
 		r: P::Scalar,
-	) -> Lazy<'a, &'a mut [Column<FieldBuffer<P>, FieldSlice<'s, P>>]>
+	) -> Lazy<'a, &'a mut Column<FieldBuffer<P>, FieldSlice<'s, P>>>
 	where
 		Self: 'a,
 	{
 		Box::new(move || {
-			cols.iter_mut().for_each(|col| fold_col(col, r));
-			cols
+			fold_col(col, r);
+			col
 		})
 	}
 
@@ -412,7 +412,7 @@ impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for SimdCompute<P> 
 		cols: &'a mut [Column<FieldBuffer<P>, FieldSlice<'s, P>>],
 		r: Option<P::Scalar>,
 		eq_point: Option<&'a [P::Scalar]>,
-		kernel: &'a K,
+		kernel: K,
 	) -> Lazy<'a, Vec<P::Scalar>>
 	where
 		Self: 'a,
@@ -429,7 +429,7 @@ impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for SimdCompute<P> 
 				let n = scalar::round_log_len(&log_lens, true);
 				// Below packing width the columns are cache-resident: fold, then map.
 				if n > P::LOG_WIDTH {
-					return fold_pair_map_reduce_fused(cols, r, p, kernel);
+					return fold_pair_map_reduce_fused(cols, r, p, &kernel);
 				}
 			}
 			if let Some(r) = r {
@@ -442,7 +442,7 @@ impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for SimdCompute<P> 
 					Column::Borrowed(s) => s.as_view(),
 				})
 				.collect();
-			pair_map_reduce(&views, eq_point, kernel)
+			pair_map_reduce(&views, eq_point, &kernel)
 		})
 	}
 

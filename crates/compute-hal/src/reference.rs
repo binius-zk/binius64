@@ -86,15 +86,15 @@ impl<F: BinaryField> Compute<F> for ReferenceCompute {
 
 	fn fold_highest_var<'a, 's: 'a>(
 		&self,
-		cols: &'a mut [Column<Vec<F>, &'s [F]>],
+		col: &'a mut Column<Vec<F>, &'s [F]>,
 		r: F,
-	) -> Lazy<'a, &'a mut [Column<Vec<F>, &'s [F]>]>
+	) -> Lazy<'a, &'a mut Column<Vec<F>, &'s [F]>>
 	where
 		Self: 'a,
 	{
 		Box::new(move || {
-			cols.iter_mut().for_each(|col| fold_col(col, r));
-			cols
+			fold_col(col, r);
+			col
 		})
 	}
 
@@ -103,7 +103,7 @@ impl<F: BinaryField> Compute<F> for ReferenceCompute {
 		cols: &'a mut [Column<Vec<F>, &'s [F]>],
 		r: Option<F>,
 		eq_point: Option<&'a [F]>,
-		kernel: &'a K,
+		kernel: K,
 	) -> Lazy<'a, Vec<F>>
 	where
 		Self: 'a,
@@ -118,7 +118,7 @@ impl<F: BinaryField> Compute<F> for ReferenceCompute {
 				cols.iter_mut().for_each(|col| fold_col(col, r));
 			}
 			let views: Vec<&[F]> = cols.iter().map(|c| view(c)).collect();
-			scalar::pair_map_reduce(&views, eq_point, kernel)
+			scalar::pair_map_reduce(&views, eq_point, &kernel)
 		})
 	}
 

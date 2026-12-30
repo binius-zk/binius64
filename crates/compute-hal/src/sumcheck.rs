@@ -149,15 +149,17 @@ pub(crate) fn read_folded<'s, F: BinaryField, C: Compute<F>>(
 	cols: &mut [Column<C::FieldVec, C::FieldSlice<'s>>],
 	r: F,
 ) -> Vec<F> {
+	let reads = cols
+		.iter_mut()
+		.map(|col| {
+			compute.then(compute.fold_highest_var(col, r), |col| {
+				let col: &Column<_, _> = col;
+				compute.to_host(compute.as_slice(col.owned()))
+			})
+		})
+		.collect();
 	compute
-		.exec(compute.then(compute.fold_highest_var(cols, r), |cols| {
-			let cols = &*cols;
-			let reads = cols
-				.iter()
-				.map(|col| compute.to_host(compute.as_slice(col.owned())))
-				.collect();
-			compute.join_all(reads)
-		}))
+		.exec(compute.join_all(reads))
 		.into_iter()
 		.map(|col| col[0])
 		.collect()

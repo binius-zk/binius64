@@ -28,6 +28,7 @@ mod tests;
 
 use std::ops::{Add, Mul, Sub};
 
+use auto_impl::auto_impl;
 use binius_core::word::Word;
 use binius_field::{BinaryField, PackedField};
 pub use fake::{ExecStats, FakeDeviceCompute, Stats};
@@ -66,7 +67,8 @@ pub trait Composition<F>: Sync {
 
 /// The per-pair work of [`Compute::fold_pair_map_reduce`]. Every kernel sees all columns; kernels
 /// that share a pass pick their columns by index.
-pub trait PairKernel<F>: Sync {
+#[auto_impl(&)]
+pub trait PairKernel<F>: Send + Sync {
 	/// Number of input columns.
 	fn n_in(&self) -> usize;
 	/// Number of outputs, each summed over all pairs.
@@ -205,14 +207,13 @@ pub trait Compute<F: BinaryField>: Sync {
 	) -> Self::Future<'a, Self::FieldVec>
 	where
 		Self: 'a;
-	/// Binds the highest variable of every column to `r`; each column loses one variable and is
-	/// [`Column::Owned`] afterwards. Returns the columns, so a following `then` can read them.
-	#[allow(clippy::type_complexity)] // the column slice type is spelled out in full
+	/// Binds the highest variable of `col` to `r`; the column loses one variable and is
+	/// [`Column::Owned`] afterwards. Returns the column, so a following `then` can read it.
 	fn fold_highest_var<'a, 's: 'a>(
 		&self,
-		cols: &'a mut [Column<Self::FieldVec, Self::FieldSlice<'s>>],
+		col: &'a mut Column<Self::FieldVec, Self::FieldSlice<'s>>,
 		r: F,
-	) -> Self::Future<'a, &'a mut [Column<Self::FieldVec, Self::FieldSlice<'s>>]>
+	) -> Self::Future<'a, &'a mut Column<Self::FieldVec, Self::FieldSlice<'s>>>
 	where
 		Self: 'a;
 	/// One sumcheck round in one op: folds the columns by `r` (if `Some`), then, for every
@@ -229,7 +230,7 @@ pub trait Compute<F: BinaryField>: Sync {
 		cols: &'a mut [Column<Self::FieldVec, Self::FieldSlice<'s>>],
 		r: Option<F>,
 		eq_point: Option<&'a [F]>,
-		kernel: &'a K,
+		kernel: K,
 	) -> Self::Future<'a, Vec<F>>
 	where
 		Self: 'a;
