@@ -154,7 +154,7 @@ pub struct LogupTransparentProof<F> {
 /// ```
 ///
 /// The two are queued in that order, matching
-/// [`binius_iop::logup_star::verify_transparent`](binius_iop::logup_star::verify_transparent).
+/// [`binius_iop::logup_star::verify_transparent`].
 ///
 /// # Arguments
 ///

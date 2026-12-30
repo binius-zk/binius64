@@ -9,9 +9,11 @@ error[E0382]: use of moved value: `builder`
 10 |     let _circuit_again = builder.build();
    |                          ^^^^^^^ value used here after move
    |
-note: `CircuitBuilder::build` takes ownership of the receiver `self`, which moves `builder`
+note: `binius_frontend::CircuitBuilder::build` takes ownership of the receiver `self`, which moves `builder`
   --> src/builder/mod.rs
    |
+   | impl CircuitBuilder {
+...
    |     pub fn build(self) -> Circuit {
    |                  ^^^^
 help: you can `clone` the value and consume it, but this might not be your desired behavior

@@ -13,6 +13,8 @@ bytemuck.workspace = true
 cfg-if.workspace = true
 derive_more.workspace = true
 rand.workspace = true
+
+[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
 seq-macro.workspace = true
 
 [dev-dependencies]

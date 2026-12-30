@@ -319,7 +319,7 @@ fn partial_eval_sigmas_transpose<E: FieldOps>(bit: &[E], amount: &[E]) -> Vec<E>
 		let both = j_k.clone() * &s_k;
 		let xor = j_k + s_k;
 		let eq = E::one() + &xor;
-		let zero = eq.clone() + &both;
+		let zero = eq + &both;
 
 		// Update arrays for this bit position
 		for i in 0..(1 << k) {
