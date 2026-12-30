@@ -27,15 +27,15 @@
 //! The fold arities under it are still chosen to minimize proof size.
 //! So these numbers are a floor on what a schedule costed in constraints would find.
 
-use binius_core::{constraint_system::ValueVec, word::Word};
+use binius_core::word::Word;
 use binius_field::arch::OptimalPackedB128;
-use binius_frontend::{Circuit, CircuitBuilder, CircuitStat, Wire};
+use binius_frontend::{Circuit, CircuitBuilder, CircuitM4, CircuitStat, Wire};
 use binius_hash::StdHashSuite;
-use binius_prover::Prover;
+use binius_prover::ProverM4;
 use binius_recursion::{Discharge, RecursiveCircuit};
 use binius_transcript::ProverTranscript;
 use binius_verifier::{
-	SECURITY_BITS, Verifier, config::StdChallenger, fri::calculate_n_test_queries,
+	SECURITY_BITS, VerifierM4, config::StdChallenger, fri::calculate_n_test_queries,
 };
 
 /// How many rates one sweep covers.
@@ -81,16 +81,6 @@ fn crc64_circuit(n_words: usize) -> (Circuit, Vec<Wire>) {
 	(builder.build(), input)
 }
 
-/// Fills the witness for a message of counting words.
-fn crc64_witness(circuit: &Circuit, input: &[Wire]) -> ValueVec {
-	let mut filler = circuit.new_witness_filler();
-	for (i, &wire) in input.iter().enumerate() {
-		filler[wire] = Word::from_u64(i as u64 + 1);
-	}
-	circuit.populate_wire_witness(&mut filler).unwrap();
-	filler.into_value_vec()
-}
-
 /// One sweep point: the inner proof's shape, and what verifying it costs in constraints.
 struct Priced {
 	/// Queries the rate asks for, which is the multiplier on the whole per-query replay.
@@ -119,17 +109,24 @@ impl Priced {
 /// Proves one CRC-64 statement at the given rate, and prices the circuit that verifies it.
 fn price(n_words: usize, log_inv_rate: usize) -> Priced {
 	let (circuit, input) = crc64_circuit(n_words);
-	let witness = crc64_witness(&circuit, &input);
+	let circuit_m4 = CircuitM4::from(circuit);
+	let cs = circuit_m4.to_constraint_system();
+	let witness = circuit_m4
+		.generate_witness(|filler| {
+			for (i, &wire) in input.iter().enumerate() {
+				filler[wire] = Word::from_u64(i as u64 + 1);
+			}
+		})
+		.unwrap();
 
-	let verifier =
-		Verifier::<StdHashSuite>::setup(circuit.constraint_system().clone(), log_inv_rate).unwrap();
-	let prover = Prover::<OptimalPackedB128, StdHashSuite>::setup(verifier.clone()).unwrap();
+	let verifier = VerifierM4::<StdHashSuite>::setup(&cs, log_inv_rate).unwrap();
+	let prover = ProverM4::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
 	let mut transcript = ProverTranscript::new(StdChallenger::default());
 	prover.prove(&witness, &mut transcript).unwrap();
 	let proof_bytes = transcript.finalize().len();
 
-	// The claim is deferred, since that is the shape a node in a tower runs.
-	// Discharging it in-circuit would add a term tracking the inner size and drown the rate.
+	// The claims are deferred, since that is the shape a node in a tower runs.
+	// Discharging them in-circuit would add a term tracking the inner size and drown the rate.
 	let fri = verifier.fri_params();
 	let (n_oracles, index_bits) = (fri.n_oracles(), fri.index_bits());
 	let recursive = RecursiveCircuit::build_with(verifier, Discharge::Deferred).unwrap();
