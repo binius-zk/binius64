@@ -19,16 +19,25 @@
 //! replay still supplies is the proof itself and the statement, which is why tampering with
 //! either is rejected here.
 
-use binius_core::{constraint_system::ValueVec, word::Word};
+use std::iter;
+
+use binius_core::{
+	constraint_system::{
+		ValueVec,
+		m4::{ConstraintSystemM4, EmbeddedConstraintSystem, WitnessM4},
+	},
+	word::Word,
+};
 use binius_field::arch::OptimalPackedB128;
 use binius_frontend::{
-	Circuit, CircuitBuilder, CircuitStat, MAX_ASSERTION_FAILURES, PopulateError, Wire,
+	Circuit, CircuitBuilder, CircuitM4, CircuitStat, MAX_ASSERTION_FAILURES, PopulateError, Wire,
+	hints::Hint,
 };
 use binius_hash::StdHashSuite;
-use binius_prover::Prover;
+use binius_prover::ProverM4;
 use binius_recursion::{Discharge, Error, RecursiveCircuit};
 use binius_transcript::{ProverTranscript, VerifierTranscript};
-use binius_verifier::{Verifier, config::StdChallenger};
+use binius_verifier::{VerifierM4, config::StdChallenger};
 
 const LOG_INV_RATE: usize = 1;
 const N_INPUT_WORDS: usize = 4;
@@ -38,19 +47,37 @@ const POLY_REFLECTED: u64 = 0xd800000000000000;
 const INIT: u64 = 0xffffffffffffffff;
 const XOR_OUT: u64 = 0xffffffffffffffff;
 
-fn crc64_reference(words: &[u64; N_INPUT_WORDS]) -> u64 {
-	let mut crc = INIT;
-	for &word in words {
-		for i in 0..64 {
-			let bit = (word >> i) & 1;
-			let mix = (crc ^ bit) & 1;
-			crc >>= 1;
-			if mix != 0 {
-				crc ^= POLY_REFLECTED;
-			}
+/// Mixes one message word into the register, absorbing its bits from bit 0 up.
+fn mix_word(mut crc: u64, word: u64) -> u64 {
+	for i in 0..64 {
+		let bit = (word >> i) & 1;
+		let mix = (crc ^ bit) & 1;
+		crc >>= 1;
+		if mix != 0 {
+			crc ^= POLY_REFLECTED;
 		}
 	}
-	crc ^ XOR_OUT
+	crc
+}
+
+fn crc64_reference(words: &[u64]) -> u64 {
+	words.iter().fold(INIT, |crc, &word| mix_word(crc, word)) ^ XOR_OUT
+}
+
+/// Mixes one message word into the register in gates, mirroring [`mix_word`] round for round.
+fn mix_word_gates(builder: &CircuitBuilder, mut crc: Wire, word: Wire) -> Wire {
+	let poly = builder.add_constant_64(POLY_REFLECTED);
+	for i in 0..64 {
+		let bit = if i == 0 { word } else { builder.shr(word, i) };
+		let mixed = builder.bxor(crc, bit);
+		// Broadcast the low bit across the word: all ones iff it is set.
+		let to_msb = builder.shl(mixed, 63);
+		let mask = builder.sar(to_msb, 63);
+		let poly_term = builder.band(mask, poly);
+		let shifted = builder.shr(crc, 1);
+		crc = builder.bxor(shifted, poly_term);
+	}
+	crc
 }
 
 struct Crc64 {
@@ -64,20 +91,9 @@ fn crc64_circuit() -> Crc64 {
 	let builder = CircuitBuilder::new();
 	let input: [Wire; N_INPUT_WORDS] = std::array::from_fn(|_| builder.add_inout());
 
-	let mut crc = builder.add_constant_64(INIT);
-	let poly = builder.add_constant_64(POLY_REFLECTED);
-	for word in input {
-		for i in 0..64 {
-			let bit = if i == 0 { word } else { builder.shr(word, i) };
-			let mixed = builder.bxor(crc, bit);
-			// Broadcast the low bit across the word: all ones iff it is set.
-			let to_msb = builder.shl(mixed, 63);
-			let mask = builder.sar(to_msb, 63);
-			let poly_term = builder.band(mask, poly);
-			let shifted = builder.shr(crc, 1);
-			crc = builder.bxor(shifted, poly_term);
-		}
-	}
+	let crc = input
+		.into_iter()
+		.fold(builder.add_constant_64(INIT), |crc, word| mix_word_gates(&builder, crc, word));
 	let xor_out = builder.add_constant_64(XOR_OUT);
 	let output = builder.bxor(crc, xor_out);
 	builder.mark_inout(output);
@@ -89,38 +105,95 @@ fn crc64_circuit() -> Crc64 {
 	}
 }
 
-/// Fills the CRC-64 witness for one message.
-fn crc64_witness(crc64: &Crc64, message: &[u64; N_INPUT_WORDS]) -> ValueVec {
-	let mut filler = crc64.circuit.new_witness_filler();
-	for (wire, &word) in crc64.input.iter().zip(message) {
-		filler[*wire] = Word::from_u64(word);
+/// The register state one chip call produces, which main takes on trust and the call constrains.
+struct MixWord;
+
+impl Hint for MixWord {
+	const NAME: &'static str = "crc64_iso_mix_word";
+
+	fn shape(&self, _dimensions: &[usize]) -> (usize, usize) {
+		(2, 1)
 	}
-	crc64.circuit.populate_wire_witness(&mut filler).unwrap();
-	assert_eq!(filler[crc64.output], Word::from_u64(crc64_reference(message)));
-	filler.into_value_vec()
+
+	fn execute(&self, _dimensions: &[usize], inputs: &[Word], outputs: &mut [Word]) {
+		outputs[0] = Word(mix_word(inputs[0].as_u64(), inputs[1].as_u64()));
+	}
+}
+
+/// The mixing chip: inout words `(crc_in, word, crc_out)`.
+fn mix_chip() -> CircuitM4 {
+	let builder = CircuitBuilder::new();
+	let crc_in = builder.add_inout();
+	let word = builder.add_inout();
+	builder.mark_inout(mix_word_gates(&builder, crc_in, word));
+	builder.build_m4()
+}
+
+struct Crc64Chip {
+	circuit: CircuitM4,
+	input: Vec<Wire>,
+	output: Wire,
+}
+
+/// Builds a composite CRC-64 circuit with one chip called once per message word.
+fn crc64_chip_circuit(n_words: usize) -> Crc64Chip {
+	let builder = CircuitBuilder::new();
+	let chip = builder.add_chip(mix_chip());
+
+	let input = (0..n_words)
+		.map(|_| builder.add_inout())
+		.collect::<Vec<_>>();
+
+	let mut crc = builder.add_constant_64(INIT);
+	for &word in &input {
+		let next = builder.call_hint(MixWord, &[], &[crc, word])[0];
+		builder.call_chip(chip, &[crc, word, next]);
+		crc = next;
+	}
+
+	let output = builder.bxor(crc, builder.add_constant_64(XOR_OUT));
+	builder.mark_inout(output);
+
+	Crc64Chip {
+		circuit: builder.build_m4(),
+		input,
+		output,
+	}
 }
 
 /// One statement, proved once, for the recursion pipeline to consume.
 struct Proved {
-	verifier: Verifier<StdHashSuite>,
-	witness: ValueVec,
+	verifier: VerifierM4<StdHashSuite>,
+	witness: WitnessM4,
 	proof: Vec<u8>,
 }
 
-/// Proves one statement of `circuit`, and checks it verifies natively.
+/// Wraps a plain circuit's constraint system as a chip-less M4 system.
+fn single_cs(circuit: &Circuit) -> ConstraintSystemM4 {
+	ConstraintSystemM4 {
+		main: EmbeddedConstraintSystem {
+			cs: circuit.constraint_system().clone(),
+			chip_calls: Vec::new(),
+		},
+		chips: Vec::new(),
+	}
+}
+
+/// Proves one composite M4 system, and checks it verifies natively.
 ///
 /// A proof that fails here would make every recursion failure below ambiguous.
-fn prove(circuit: &Circuit, witness: ValueVec) -> Proved {
-	let verifier =
-		Verifier::<StdHashSuite>::setup(circuit.constraint_system().clone(), LOG_INV_RATE).unwrap();
-	let prover = Prover::<OptimalPackedB128, StdHashSuite>::setup(verifier.clone()).unwrap();
+fn prove_m4(cs: &ConstraintSystemM4, witness: WitnessM4) -> Proved {
+	let verifier = VerifierM4::<StdHashSuite>::setup(cs, LOG_INV_RATE).unwrap();
+	let prover = ProverM4::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
 
 	let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 	prover.prove(&witness, &mut prover_transcript).unwrap();
 	let proof = prover_transcript.finalize();
 
 	let mut transcript = VerifierTranscript::new(StdChallenger::default(), proof.clone());
-	verifier.verify(witness.inout(), &mut transcript).unwrap();
+	verifier
+		.verify(witness.main.inout(), &mut transcript)
+		.unwrap();
 	transcript.finalize().unwrap();
 
 	Proved {
@@ -130,12 +203,32 @@ fn prove(circuit: &Circuit, witness: ValueVec) -> Proved {
 	}
 }
 
+/// Proves one statement of a plain `circuit`, and checks it verifies natively.
+fn prove(circuit: &Circuit, witness: ValueVec) -> Proved {
+	let cs = single_cs(circuit);
+	let witness = WitnessM4 {
+		main: witness,
+		tables: Vec::new(),
+	};
+	prove_m4(&cs, witness)
+}
+
 /// Proves one CRC-64 statement.
 fn prove_crc64() -> Proved {
 	let crc64 = crc64_circuit();
 	let message = [0x0123456789abcdef, 0xfedcba9876543210, 1, u64::MAX];
-	let witness = crc64_witness(&crc64, &message);
-	prove(&crc64.circuit, witness)
+	let output_index = crc64.circuit.witness_index(crc64.output);
+	let circuit_m4 = CircuitM4::from(crc64.circuit);
+	let cs = circuit_m4.to_constraint_system();
+	let witness = circuit_m4
+		.generate_witness(|filler| {
+			for (&wire, &word) in iter::zip(&crc64.input, &message) {
+				filler[wire] = Word::from_u64(word);
+			}
+		})
+		.unwrap();
+	assert_eq!(witness.main[output_index], Word::from_u64(crc64_reference(&message)));
+	prove_m4(&cs, witness)
 }
 
 /// A circuit's constraint rows, which is what one level's cost is compared on.
@@ -160,7 +253,7 @@ fn recursive_circuit_is_satisfied_by_a_real_proof() {
 	assert!(stat.n_bmul_constraints > 0, "the verifier's field arithmetic should be recorded");
 
 	// The statement reaches the verifier as wires the replay fills, one per inout word.
-	let inout = proved.witness.inout();
+	let inout = proved.witness.main.inout();
 	assert_eq!(
 		recursive
 			.recorded()
@@ -203,7 +296,7 @@ fn the_recursive_circuit_proves_and_verifies() {
 	let inner = prove_crc64();
 	let recursive = RecursiveCircuit::build(inner.verifier.clone()).unwrap();
 	let witness = recursive
-		.witness(inner.witness.inout(), inner.proof.clone())
+		.witness(inner.witness.main.inout(), inner.proof.clone())
 		.unwrap();
 
 	// Proving verifies natively too, so a wrong witness fails here rather than silently.
@@ -214,8 +307,8 @@ fn the_recursive_circuit_proves_and_verifies() {
 	// The outer statement is the inner one, so whoever checks the outer proof learns what was
 	// verified without ever seeing the inner proof.
 	assert_eq!(
-		outer.witness.inout(),
-		inner.witness.inout(),
+		outer.witness.main.inout(),
+		inner.witness.main.inout(),
 		"the outer proof must carry the inner statement"
 	);
 }
@@ -241,11 +334,8 @@ fn deferring_shrinks_a_level_by_the_cost_of_the_level_below() {
 		let rows1 = rows(&CircuitStat::collect(depth1.circuit()));
 
 		// Depth 2 reads only depth 1's *shape*, so depth 1 need not be proved to measure this.
-		let verifier1 = Verifier::<StdHashSuite>::setup(
-			depth1.circuit().constraint_system().clone(),
-			LOG_INV_RATE,
-		)
-		.unwrap();
+		let verifier1 =
+			VerifierM4::<StdHashSuite>::setup(&single_cs(depth1.circuit()), LOG_INV_RATE).unwrap();
 		let depth2 = RecursiveCircuit::build_with(verifier1, discharge).unwrap();
 		let rows2 = rows(&CircuitStat::collect(depth2.circuit()));
 
@@ -288,7 +378,7 @@ fn reject_tampered(kind: &'static str) -> Vec<String> {
 	let proved = prove_crc64();
 	let recursive = RecursiveCircuit::build(proved.verifier.clone()).unwrap();
 	let mut filler = recursive
-		.fill(proved.witness.inout(), proved.proof)
+		.fill(proved.witness.main.inout(), proved.proof)
 		.unwrap();
 
 	let input = recursive
@@ -360,7 +450,7 @@ fn a_public_input_that_disagrees_with_the_statement_is_rejected() {
 	let proved = prove_crc64();
 	let recursive = RecursiveCircuit::build(proved.verifier.clone()).unwrap();
 	let mut filler = recursive
-		.fill(proved.witness.inout(), proved.proof)
+		.fill(proved.witness.main.inout(), proved.proof)
 		.unwrap();
 
 	// Mutation: flip one bit of the first public word, leaving the replay's own wire alone.
@@ -394,7 +484,7 @@ fn a_statement_of_the_wrong_length_is_rejected() {
 	// interface to whoever filled the witness.
 	let proved = prove_crc64();
 	let recursive = RecursiveCircuit::build(proved.verifier.clone()).unwrap();
-	let inout = proved.witness.inout();
+	let inout = proved.witness.main.inout();
 
 	let error = recursive
 		.witness(&inout[..inout.len() - 1], proved.proof)
@@ -419,7 +509,7 @@ fn a_malformed_proof_is_rejected_rather_than_crashing() {
 	// take the process down, which is why this is worth pinning.
 	let proved = prove_crc64();
 	let recursive = RecursiveCircuit::build(proved.verifier.clone()).unwrap();
-	let inout = proved.witness.inout();
+	let inout = proved.witness.main.inout();
 
 	// Half a tape, then no tape at all.
 	for proof in [proved.proof[..proved.proof.len() / 2].to_vec(), Vec::new()] {
@@ -478,7 +568,7 @@ fn deferring_the_wiring_claim_removes_its_cost_and_keeps_it_checkable() {
 
 	// The deferred circuit still proves and verifies, and its statement carries the claim.
 	let witness = deferred
-		.witness(inner.witness.inout(), inner.proof.clone())
+		.witness(inner.witness.main.inout(), inner.proof.clone())
 		.unwrap();
 	let outer_inout = witness.inout().to_vec();
 	assert_eq!(outer_inout.len(), deferred.statement().len() + 2 * claim_elems);
@@ -506,7 +596,7 @@ fn a_tampered_deferred_claim_is_rejected() {
 	let deferred =
 		RecursiveCircuit::build_with(inner.verifier.clone(), Discharge::Deferred).unwrap();
 	let witness = deferred
-		.witness(inner.witness.inout(), inner.proof.clone())
+		.witness(inner.witness.main.inout(), inner.proof.clone())
 		.unwrap();
 	let honest = witness.inout().to_vec();
 
@@ -559,7 +649,7 @@ fn a_deferred_claim_that_disagrees_with_the_circuit_is_rejected() {
 	let deferred =
 		RecursiveCircuit::build_with(inner.verifier.clone(), Discharge::Deferred).unwrap();
 	let mut filler = deferred
-		.fill(inner.witness.inout(), inner.proof.clone())
+		.fill(inner.witness.main.inout(), inner.proof.clone())
 		.unwrap();
 
 	// Mutation: flip one bit of the first claim word, leaving every derived wire alone.
@@ -596,7 +686,7 @@ fn verify_outer_settles_the_deferred_claim() {
 	let deferred =
 		RecursiveCircuit::build_with(inner.verifier.clone(), Discharge::Deferred).unwrap();
 	let witness = deferred
-		.witness(inner.witness.inout(), inner.proof.clone())
+		.witness(inner.witness.main.inout(), inner.proof.clone())
 		.unwrap();
 	let honest = witness.inout().to_vec();
 	let outer = prove(deferred.circuit(), witness);
@@ -616,4 +706,93 @@ fn verify_outer_settles_the_deferred_claim() {
 	deferred
 		.verify_outer(&outer.verifier, &tampered, outer.proof)
 		.expect_err("a moved claim must not be accepted");
+}
+
+#[test]
+fn recursive_circuit_verifies_a_composite_m4_proof_with_chips() {
+	// Invariant: a composite proof carrying both main and chip sub-proofs verifies inside a
+	// recursive circuit in both discharge modes, and deferred mode exports and checks every
+	// sub-system's wiring claim.
+	let message = [0x0123456789abcdef, 0xfedcba9876543210, 1, u64::MAX];
+	let crc = crc64_chip_circuit(N_INPUT_WORDS);
+	crc.circuit.validate().unwrap();
+	let cs = crc.circuit.to_constraint_system();
+	let witness = crc
+		.circuit
+		.generate_witness(|filler| {
+			for (&wire, &word) in iter::zip(&crc.input, &message) {
+				filler[wire] = Word::from_u64(word);
+			}
+		})
+		.unwrap();
+	assert_eq!(
+		witness.main[crc.circuit.main.circuit.witness_index(crc.output)],
+		Word::from_u64(crc64_reference(&message))
+	);
+	witness.verify(&cs).unwrap();
+
+	let inner = prove_m4(&cs, witness);
+
+	// In-circuit discharge checks both main's and the chip's wiring claims as constraints.
+	let inline =
+		RecursiveCircuit::build_with(inner.verifier.clone(), Discharge::InCircuit).unwrap();
+	assert!(inline.deferred_wires().is_none());
+	let inline_witness = inline
+		.witness(inner.witness.main.inout(), inner.proof.clone())
+		.unwrap();
+	assert_eq!(inline_witness.inout(), inner.witness.main.inout());
+	let inline_outer = prove(inline.circuit(), inline_witness);
+	inline
+		.verify_outer(&inline_outer.verifier, inline_outer.witness.main.inout(), inline_outer.proof)
+		.expect("in-circuit recursive verification of a composite proof must succeed");
+
+	// Deferred discharge exports both main's and the chip's wiring claims on public wires.
+	let deferred =
+		RecursiveCircuit::build_with(inner.verifier.clone(), Discharge::Deferred).unwrap();
+	let inline_stat = CircuitStat::collect(inline.circuit());
+	let deferred_stat = CircuitStat::collect(deferred.circuit());
+	assert!(
+		deferred_stat.n_bmul_constraints < inline_stat.n_bmul_constraints,
+		"deferring must drop the evaluations' BMUL cost"
+	);
+
+	let main_claim_words = 2
+		* (1 + inner
+			.verifier
+			.iop_verifier()
+			.main()
+			.wiring()
+			.hidden_segment()
+			.log_len()
+			+ 1);
+	let chip_claim_words = 2
+		* (1 + inner.verifier.iop_verifier().chips()[0]
+			.wiring()
+			.hidden_segment()
+			.log_len()
+			+ 1);
+	let deferred_wires = deferred.deferred_wires().unwrap();
+	assert_eq!(deferred_wires.len(), main_claim_words + chip_claim_words);
+
+	let deferred_witness = deferred
+		.witness(inner.witness.main.inout(), inner.proof.clone())
+		.unwrap();
+	let outer_inout = deferred_witness.inout().to_vec();
+	assert_eq!(outer_inout.len(), deferred.statement().len() + deferred_wires.len());
+	assert_eq!(&outer_inout[..deferred.statement().len()], inner.witness.main.inout());
+
+	let deferred_outer = prove(deferred.circuit(), deferred_witness);
+	deferred
+		.verify_outer(&deferred_outer.verifier, &outer_inout, deferred_outer.proof)
+		.expect("deferred recursive verification of a composite proof must succeed");
+
+	// Moving a word in either main's claim or the chip's claim must fail `check_deferred`.
+	for offset in [0, main_claim_words, main_claim_words + chip_claim_words - 1] {
+		let mut tampered = outer_inout.clone();
+		let word = &mut tampered[deferred.statement().len() + offset];
+		*word = Word(word.0 ^ 1);
+		deferred
+			.check_deferred(&tampered)
+			.expect_err("a moved word in main's or the chip's claim must fail check_deferred");
+	}
 }

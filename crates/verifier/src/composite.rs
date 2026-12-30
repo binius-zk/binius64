@@ -13,7 +13,7 @@ use binius_hash::HashSuite;
 use binius_iop::{
 	basefold::compiler::BaseFoldVerifierCompiler,
 	channel::{IOPVerifierChannel, OracleSchedule},
-	fri::calculate_n_test_queries,
+	fri::{FRIParams, calculate_n_test_queries},
 };
 use binius_ip::channel::WordIPVerifierChannel;
 use binius_transcript::{VerifierTranscript, fiat_shamir::Challenger};
@@ -159,6 +159,7 @@ impl IOPVerifierM4 {
 ///
 /// `H` is the hash suite the Merkle commitments and the transcript channel use. One composite
 /// proof commits every sub-system on one channel, so one suite covers the whole system.
+#[derive(Clone)]
 pub struct VerifierM4<H: HashSuite> {
 	/// The IOP verifier, holding the sub-verifier for every sub-system.
 	iop_verifier: IOPVerifierM4,
@@ -222,6 +223,11 @@ where
 	/// The prover reuses it so both sides share one set of FRI parameters.
 	pub const fn iop_compiler(&self) -> &BaseFoldVerifierCompiler<B128> {
 		&self.iop_compiler
+	}
+
+	/// Returns the chosen FRI parameters.
+	pub const fn fri_params(&self) -> &FRIParams<B128> {
+		self.iop_compiler.fri_params()
 	}
 
 	/// Verifies one composite proof against the main chip's statement.
@@ -377,7 +383,9 @@ mod tests {
 			.map(|spec| spec.log_msg_len())
 			.max()
 			.unwrap();
-		assert!(verifier.iop_compiler().fri_params().log_len() >= log_max_msg_len + log_inv_rate);
+		let cloned = verifier.clone();
+		assert_eq!(cloned.fri_params().log_len(), verifier.fri_params().log_len());
+		assert!(verifier.fri_params().log_len() >= log_max_msg_len + log_inv_rate);
 
 		// The fixture is only worth having if its sub-systems really do differ in size; otherwise
 		// the assertion above would hold however the code was sized.

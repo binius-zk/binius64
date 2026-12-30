@@ -11,30 +11,31 @@
 //! FRI parameters, the oracle specs. No length in the protocol depends on a received value, so
 //! one circuit verifies every proof of that shape.
 //!
-//! [`RecursiveCircuit::build`] therefore reads a [`Verifier`] and never a proof.
+//! [`RecursiveCircuit::build`] therefore reads a [`VerifierM4`] and never a proof.
 //! A proof is needed only to fill a witness.
 //!
 //! # Going deeper
 //!
-//! What `build` returns is an ordinary circuit, so it has an ordinary [`Verifier`].
+//! What `build` returns is an ordinary circuit, so it has an ordinary [`VerifierM4`].
 //! Building again over that verifier is one level deeper.
 //!
 //! ```text
-//!   Verifier(inner) -> build -> circuit_1 -> Verifier(circuit_1) -> build -> circuit_2
+//!   VerifierM4(inner) -> build -> circuit_1 -> VerifierM4(circuit_1) -> build -> circuit_2
 //! ```
 //!
-//! What a level costs depends on how it settles the inner wiring claim.
+//! What a level costs depends on how it settles the inner wiring claims.
 //!
-//! Evaluating the claim as constraints walks every inner constraint.
+//! Evaluating the claims as constraints walks every inner constraint.
 //! A level then costs about fifteen times the level below, and the tower diverges.
 //!
-//! Putting the claim on public wires instead leaves it unchecked.
-//! The claim is logarithmic in the inner system, so the cost proportional to it disappears.
+//! Putting the claims on public wires instead leaves them unchecked.
+//! Each claim is logarithmic in its sub-system, so the cost proportional to the inner system
+//! disappears.
 //! A level then costs under six times the level below.
 //!
 //! Deferring moves work rather than removing it.
-//! Whoever holds the outer proof owes the check.
-//! Nothing anywhere verifies the claim unless that check runs.
+//! Whoever holds the outer proof owes the checks.
+//! Nothing anywhere verifies the claims unless those checks run.
 
 use std::iter;
 
@@ -44,7 +45,11 @@ use binius_frontend::{Circuit, PopulateError, Wire, WitnessFiller};
 use binius_hash::StdHashSuite;
 use binius_ip::channel::WordIPVerifierChannel;
 use binius_transcript::VerifierTranscript;
-use binius_verifier::{Verifier, config::StdChallenger, protocols::shift::DeferredWiringClaim};
+use binius_verifier::{
+	VerifierM4,
+	config::StdChallenger,
+	protocols::shift::{DeferredWiringClaim, WiringEvalClaim},
+};
 
 use crate::{Binius64BuilderChannel, Recorded, WitnessFillerChannel, merkle::element_words};
 
@@ -72,45 +77,48 @@ pub enum Error {
 	#[error("the recorded circuit is not satisfied by the replayed witness")]
 	Unsatisfied(PopulateError),
 
-	/// A claim was asked for from a circuit that checks the claim in-circuit.
-	#[error("this circuit discharges the wiring claim in-circuit, so nothing is left to check")]
+	/// Wiring claims were asked for from a circuit that checks them in-circuit.
+	#[error("this circuit discharges the wiring claims in-circuit, so nothing is left to check")]
 	NothingDeferred,
 }
 
-/// What a recursive circuit does with the inner proof's wiring claim.
+/// What a recursive circuit does with the inner proof's wiring claims.
 ///
-/// The claim says the wiring multilinear evaluates to a stated value.
-/// Discharging it means evaluating that multilinear.
-/// That reads every operand term of the inner system.
+/// Each sub-system raises one claim saying its wiring multilinear evaluates to a stated value.
+/// Discharging them means evaluating each multilinear, which reads every operand term of the inner
+/// system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Discharge {
-	/// Evaluate the claim as constraints, inside the circuit.
+	/// Evaluate the claims as constraints, inside the circuit.
 	///
 	/// Self-contained: an outer proof needs nothing checked beside it.
 	/// The cost tracks the inner system, so a tower of these cannot close.
 	#[default]
 	InCircuit,
 
-	/// Put the claim on public wires and leave it unchecked.
+	/// Put the claims on public wires and leave them unchecked.
 	///
-	/// The claim is logarithmic in the inner system, so this is the cheap half of the trade.
-	/// It is only sound if someone settles the claim afterwards.
+	/// Each claim is logarithmic in its sub-system, so this is the cheap half of the trade.
+	/// It is only sound if someone settles the claims afterwards.
 	Deferred,
 }
 
-/// A Binius64 circuit that verifies Binius64 proofs of one inner shape.
+/// A Binius64 circuit that verifies composite M4 Binius64 proofs of one inner shape.
 ///
 /// The inner statement is the circuit's public interface. Whoever checks an outer proof reads
 /// which statement was verified, rather than trusting whoever filled the witness.
 ///
 /// The shape is owned rather than borrowed, so a witness cannot be filled against a verifier
 /// that differs from the one the circuit was recorded from.
+///
+/// See [`IOPVerifierM4`](binius_verifier::IOPVerifierM4) for what a composite proof does and does
+/// not establish.
 pub struct RecursiveCircuit {
 	/// The inner shape this circuit verifies.
 	///
 	/// Held because filling a witness replays the same verifier that built the circuit.
 	/// A different one would visit different operations and desync the wire cursor.
-	verifier: Verifier<StdHashSuite>,
+	verifier: VerifierM4<StdHashSuite>,
 
 	/// The compiled circuit, and the wires a witness must supply.
 	recorded: Recorded,
@@ -120,19 +128,23 @@ pub struct RecursiveCircuit {
 	/// Each is constrained to equal the word the verifier read, so the two cannot disagree.
 	statement: Vec<Wire>,
 
-	/// The wiring claim this circuit exported, when it exported one.
+	/// The wiring claims this circuit exported, when it exported them.
 	///
-	/// Absent when the circuit checked the claim as constraints instead.
+	/// Absent when the circuit checked the claims as constraints instead.
 	deferred: Option<Deferred>,
 }
 
-/// A wiring claim a recursive circuit exported rather than checked.
+/// The wiring claims a recursive circuit exported rather than checked.
 struct Deferred {
-	/// The inout wires carrying the claim: two per element, low half then high half.
+	/// The inout wires carrying every exported claim in sub-system order (main first, then
+	/// chips by ID): two per element, low half then high half. Within each claim, inputs come
+	/// first and the claimed evaluation is last.
 	///
-	/// The claim's inputs come first, in the order the wiring multilinear reads them.
-	/// The claimed evaluation is the last element.
+	/// Invariant: `wires.len() == 2 * claim_n_elems.iter().sum::<usize>()`.
 	wires: Vec<Wire>,
+	/// Number of field elements (`inputs.len() + 1`) in each exported claim, in sub-system
+	/// order.
+	claim_n_elems: Vec<usize>,
 }
 
 impl RecursiveCircuit {
@@ -142,18 +154,18 @@ impl RecursiveCircuit {
 	/// of it drives [`Binius64BuilderChannel`] directly and chooses what to
 	/// [`bind_public`](Binius64BuilderChannel::bind_public).
 	///
-	/// [`Verifier`] is [`Clone`], so a caller still needing the shape elsewhere clones it here
+	/// [`VerifierM4`] is [`Clone`], so a caller still needing the shape elsewhere clones it here
 	/// rather than paying for a clone this constructor does not need.
 	///
 	/// # Errors
 	///
 	/// Returns [`Error::Verifier`] when the shape itself is unsatisfiable, which a build-time
 	/// constant assertion decides before any proof exists.
-	pub fn build(verifier: Verifier<StdHashSuite>) -> Result<Self, Error> {
+	pub fn build(verifier: VerifierM4<StdHashSuite>) -> Result<Self, Error> {
 		Self::build_with(verifier, Discharge::InCircuit)
 	}
 
-	/// Records the verifier's run, settling the inner wiring claim the way the caller asks.
+	/// Records the verifier's run, settling the inner wiring claims the way the caller asks.
 	///
 	/// The two settlements differ in cost and in what they oblige.
 	///
@@ -161,7 +173,7 @@ impl RecursiveCircuit {
 	///
 	/// Returns an error when the shape itself is unsatisfiable.
 	pub fn build_with(
-		verifier: Verifier<StdHashSuite>,
+		verifier: VerifierM4<StdHashSuite>,
 		discharge: Discharge,
 	) -> Result<Self, Error> {
 		let mut channel = verifier
@@ -173,41 +185,55 @@ impl RecursiveCircuit {
 		// It allocates one witness wire per word and absorbs those wires, so the statement
 		// enters as circuit input rather than as a constant. That is what keeps one circuit good
 		// for every proof of this shape, and it is why a placeholder is sound here.
-		let n_inout = verifier.constraint_system().n_inout;
+		let n_inout = verifier.iop_verifier().main().constraint_system().n_inout;
 		let statement = channel.observe_words(&vec![Word::ZERO; n_inout]);
 
 		// The verifier's own arithmetic becomes constraints, down to every assertion along the way.
-		let claim = verifier.iop_verifier().verify(&statement, &mut channel)?;
+		let claims = verifier.iop_verifier().verify(&statement, &mut channel)?;
 
-		// Invariant: the wiring claim is the only cost that tracks the inner system's size.
+		// Invariant: the wiring claims are the only cost that tracks the inner system's size.
 		//
-		// So it is the only part of the replay worth a choice.
+		// So they are the only part of the replay worth a choice.
 		let exported = match discharge {
 			Discharge::InCircuit => {
-				claim
-					.check_symbolic(&mut channel)
-					.map_err(binius_verifier::Error::from)?;
+				for claim in claims {
+					claim
+						.check_symbolic(&mut channel)
+						.map_err(binius_verifier::Error::from)?;
+				}
 				None
 			}
-			Discharge::Deferred => Some(claim.defer()),
+			Discharge::Deferred => Some(
+				claims
+					.into_iter()
+					.map(WiringEvalClaim::defer)
+					.collect::<Vec<_>>(),
+			),
 		};
 
 		let mut builder_channel = channel.finish()?;
 
-		// The inner statement is bound first.
+		// The inner statement is bound first, followed by each sub-system's claim (main first,
+		// then chips by ID).
 		//
-		//     outer statement:  [ inner statement | exported claim ]
+		//     outer statement:  [ inner statement | claim 0 | claim 1 | ... ]
 		//
-		// Settling the claim later reads that layout back.
+		// Settling the claims later reads that layout back.
 		let statement = builder_channel.bind_public(statement);
-		let deferred = exported.map(|claim| {
-			let DeferredWiringClaim { inputs, claimed } = claim;
-			let elems = inputs
+		let deferred = exported.map(|claims| {
+			let claim_n_elems = claims
+				.iter()
+				.map(|claim| claim.inputs.len() + 1)
+				.collect::<Vec<_>>();
+			let elems = claims
 				.into_iter()
-				.chain(iter::once(claimed))
+				.flat_map(|DeferredWiringClaim { inputs, claimed }| {
+					inputs.into_iter().chain(iter::once(claimed))
+				})
 				.collect::<Vec<_>>();
 			Deferred {
 				wires: builder_channel.bind_public_elems(&elems),
+				claim_n_elems,
 			}
 		});
 
@@ -225,7 +251,7 @@ impl RecursiveCircuit {
 	}
 
 	/// The inner shape this circuit verifies.
-	pub const fn inner(&self) -> &Verifier<StdHashSuite> {
+	pub const fn inner(&self) -> &VerifierM4<StdHashSuite> {
 		&self.verifier
 	}
 
@@ -234,42 +260,45 @@ impl RecursiveCircuit {
 		&self.statement
 	}
 
-	/// The inout wires carrying the exported wiring claim.
+	/// The inout wires carrying the exported wiring claims, in sub-system order (main first, then
+	/// chips by ID).
 	///
-	/// Absent when the circuit checked the claim as constraints instead.
+	/// Absent when the circuit checked the claims as constraints instead.
 	///
 	/// Two wires per element, low half then high half.
-	/// The claim's inputs come first and the claimed evaluation is last.
+	/// Within each claim, inputs come first and the claimed evaluation is last (not last in the
+	/// slice as a whole when chips are present).
 	pub fn deferred_wires(&self) -> Option<&[Wire]> {
 		self.deferred.as_ref().map(|d| d.wires.as_slice())
 	}
 
-	/// Settles the wiring claim this circuit exported, reading it off the outer statement.
+	/// Settles the wiring claims this circuit exported, reading them off the outer statement.
 	///
 	/// This is the check a deferred circuit skipped.
 	/// **Without it the outer proof attests to less than a verification.**
-	/// The inner proof's wiring constraint is then checked nowhere, by nobody.
+	/// The inner proof's wiring constraints are then checked nowhere, by nobody.
 	///
 	/// The argument is the outer proof's public values.
-	/// The inner statement occupies its front, and the claim follows.
+	/// The inner statement occupies its front, and the exported claims follow in sub-system order
+	/// (main first, then chips by ID).
 	///
-	/// The cost is one native evaluation of the inner wiring multilinear.
+	/// The cost is one native evaluation of each sub-system's wiring multilinear.
 	/// That is ordinary work outside a circuit.
 	/// It is paid once, however many levels deferred into it.
 	///
 	/// # Errors
 	///
-	/// Returns an error when the circuit checked the claim in-circuit.
+	/// Returns an error when the circuit checked the claims in-circuit.
 	///
 	/// Returns an error when the values are not this circuit's statement.
 	///
-	/// Returns an error when the claim does not hold.
+	/// Returns an error when any claim does not hold.
 	pub fn check_deferred(&self, outer_inout: &[Word]) -> Result<(), Error> {
 		let Some(deferred) = &self.deferred else {
 			return Err(Error::NothingDeferred);
 		};
 
-		// The claim sits behind the inner statement, so the two lengths together fix the layout.
+		// The claims sit behind the inner statement, so the two lengths together fix the layout.
 		//
 		// A mismatch means the caller handed over some other circuit's statement.
 		let expected = self.statement.len() + deferred.wires.len();
@@ -280,10 +309,16 @@ impl RecursiveCircuit {
 			});
 		}
 
+		assert_eq!(
+			deferred.claim_n_elems.len(),
+			1 + self.verifier.iop_verifier().chips().len(),
+			"deferred claims must match main plus every chip"
+		);
+
 		// Each element is the low-half, high-half pair the binding placed.
 		//
-		// They arrive in the order the wiring multilinear reads its input.
-		// The claimed evaluation is the last of them.
+		// Claims arrive in sub-system order (main first, then chips by ID); within each claim,
+		// inputs come first and the claimed evaluation is last.
 		let (pairs, _) = outer_inout[self.statement.len()..].as_chunks::<2>();
 		let elems = pairs
 			.iter()
@@ -291,15 +326,30 @@ impl RecursiveCircuit {
 				B128::new((u128::from(pair[1].as_u64()) << 64) | u128::from(pair[0].as_u64()))
 			})
 			.collect::<Vec<_>>();
-		let (inputs, claimed) = elems
-			.split_last()
-			.map(|(claimed, inputs)| (inputs.to_vec(), *claimed))
-			.expect("a bound claim holds at least its claimed evaluation");
 
-		let claim = DeferredWiringClaim { inputs, claimed };
-		claim
-			.check(self.verifier.iop_verifier().wiring())
-			.map_err(binius_verifier::Error::from)?;
+		let wirings = iter::once(self.verifier.iop_verifier().main().wiring()).chain(
+			self.verifier
+				.iop_verifier()
+				.chips()
+				.iter()
+				.map(|chip| chip.wiring()),
+		);
+
+		let mut rest = elems.as_slice();
+		for (wiring, &n_elems) in iter::zip(wirings, &deferred.claim_n_elems) {
+			let (chunk, tail) = rest.split_at(n_elems);
+			rest = tail;
+			let (&claimed, inputs) = chunk
+				.split_last()
+				.expect("a bound claim holds at least its claimed evaluation");
+			let claim = DeferredWiringClaim {
+				inputs: inputs.to_vec(),
+				claimed,
+			};
+			claim.check(wiring).map_err(binius_verifier::Error::from)?;
+		}
+		assert!(rest.is_empty(), "exported claim lengths must partition the deferred elements");
+
 		Ok(())
 	}
 
@@ -308,12 +358,15 @@ impl RecursiveCircuit {
 	/// This is the safe way to check an outer proof.
 	/// It exists because the unsafe way is otherwise shorter.
 	///
-	/// A deferred claim makes the proof alone attest to less than a verification.
+	/// Deferred claims make the proof alone attest to less than a verification.
 	/// Nothing about the proof says so.
 	///
 	/// ```text
-	///   the outer proof verifies  +  the claim holds  =  the inner statement really was proved
+	///   the outer proof verifies  +  the deferred claims hold  =  the inner proof verifies
 	/// ```
+	///
+	/// See [`IOPVerifierM4`](binius_verifier::IOPVerifierM4) for what a composite proof does and
+	/// does not establish.
 	///
 	/// The verifier passed in must be one for this circuit.
 	/// A different system would check a different proof.
@@ -322,10 +375,10 @@ impl RecursiveCircuit {
 	///
 	/// Returns an error when the outer proof does not verify.
 	///
-	/// Returns an error when the deferred claim does not hold.
+	/// Returns an error when any deferred claim does not hold.
 	pub fn verify_outer(
 		&self,
-		outer: &Verifier<StdHashSuite>,
+		outer: &VerifierM4<StdHashSuite>,
 		inout: &[Word],
 		proof: Vec<u8>,
 	) -> Result<(), Error> {
@@ -335,7 +388,7 @@ impl RecursiveCircuit {
 			.finalize()
 			.map_err(binius_verifier::Error::from)?;
 
-		// An in-circuit discharge already checked the claim as constraints.
+		// An in-circuit discharge already checked the claims as constraints.
 		//
 		// So there is nothing left to settle, and nothing to complain about.
 		if self.deferred.is_some() {
@@ -430,37 +483,49 @@ impl RecursiveCircuit {
 		let mut channel = self.verifier.iop_compiler().create_channel(filler_channel);
 
 		let statement = channel.observe_words(inout);
-		let claim = self
+		let claims = self
 			.verifier
 			.iop_verifier()
 			.verify(&statement, &mut channel)?;
 
-		// This channel carries values, so the same claim comes back concrete here.
+		// This channel carries values, so the same claims come back concrete here.
 		//
 		// Those values are what the bound public wires need.
 		// The build's equality then pins them against the wires the circuit derived.
 		//
-		// Asserting is a no-op on this channel, so mirroring the in-circuit check costs nothing.
+		// Asserting is a no-op on this channel, so mirroring the in-circuit checks costs nothing.
 		let exported = match self.deferred {
 			None => {
-				claim
-					.check_symbolic(&mut channel)
-					.map_err(binius_verifier::Error::from)?;
+				for claim in claims {
+					claim
+						.check_symbolic(&mut channel)
+						.map_err(binius_verifier::Error::from)?;
+				}
 				None
 			}
-			Some(_) => Some(claim.defer()),
+			Some(_) => Some(
+				claims
+					.into_iter()
+					.map(WiringEvalClaim::defer)
+					.collect::<Vec<_>>(),
+			),
 		};
 
 		// Checks the replay consumed exactly the wires the build recorded, no more and no fewer.
-		// This also ends the channel's borrow of the filler, so the claim can be written below.
+		// This also ends the channel's borrow of the filler, so the claims can be written below.
 		channel.finish()?.finish();
 
-		if let (Some(deferred), Some(claim)) = (&self.deferred, exported) {
-			let words = claim
-				.inputs
+		if let (Some(deferred), Some(claims)) = (&self.deferred, exported) {
+			let words = claims
 				.iter()
-				.chain(iter::once(&claim.claimed))
-				.flat_map(|elem| element_words(u128::from(*elem)));
+				.flat_map(|claim| claim.inputs.iter().chain(iter::once(&claim.claimed)))
+				.flat_map(|elem| element_words(u128::from(*elem)))
+				.collect::<Vec<_>>();
+			assert_eq!(
+				words.len(),
+				deferred.wires.len(),
+				"replayed deferred claims must match the wires bound at build time"
+			);
 			for (&wire, word) in iter::zip(&deferred.wires, words) {
 				filler[wire] = Word(word);
 			}
