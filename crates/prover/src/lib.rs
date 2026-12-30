@@ -46,7 +46,7 @@ pub use binius_field::arch::OptimalPackedB128;
 pub use binius_hash as hash;
 pub use binius_iop_prover::{fri, merkle_tree};
 pub use chip::{ChipIOPProver, ChipProver, OperandColumns, commit_layout, pack_table};
-pub use composite::{IOPProverM4, ProverM4};
+pub use composite::{IOPProverM4, ProverM4, build_key_collections};
 pub use error::*;
 pub use protocols::shift::KeyCollection;
 pub use prove::*;
