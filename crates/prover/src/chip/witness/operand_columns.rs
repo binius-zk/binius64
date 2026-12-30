@@ -399,7 +399,7 @@ mod tests {
 		Error as VerifierError,
 		config::{B128, StdChallenger},
 		protocols::bitand::{AndCheckOutput, SKIPPED_VARS},
-		verify_bitand_reduction,
+		reduction::verify_bitand_reduction,
 	};
 	use proptest::prelude::*;
 

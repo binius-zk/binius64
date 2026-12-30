@@ -109,7 +109,7 @@ mod tests {
 	use binius_transcript::{ProverTranscript, VerifierTranscript};
 	use binius_verifier::{
 		config::{B128, StdChallenger},
-		verify_bitand_reduction,
+		reduction::verify_bitand_reduction,
 	};
 	use rand::prelude::*;
 

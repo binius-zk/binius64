@@ -138,7 +138,7 @@ mod tests {
 		Error as VerifierError,
 		config::{B128, StdChallenger},
 		protocols::bitand::AndCheckOutput,
-		verify_bitand_reduction,
+		reduction::verify_bitand_reduction,
 	};
 	use rand::prelude::*;
 

@@ -7,29 +7,24 @@ use binius_core::{
 	constraint_system::{ConstraintSystem, InoutSegment},
 	word::Word,
 };
-use binius_field::{BinaryField, ExtensionField, FieldOps, Rijndael8b as B8};
+use binius_field::{ExtensionField, FieldOps, Rijndael8b as B8};
 use binius_hash::HashSuite;
 use binius_iop::{
 	basefold::compiler::BaseFoldVerifierCompiler,
 	channel::{IOPVerifierChannel, OracleSchedule, oracle_setup::OracleSetupChannel},
 };
-use binius_ip::channel::{IPVerifierChannel, WordIPVerifierChannel};
-use binius_math::{BinarySubspace, univariate::EvaluationDomain};
+use binius_ip::channel::WordIPVerifierChannel;
+use binius_math::BinarySubspace;
 use binius_transcript::{VerifierTranscript, fiat_shamir::Challenger};
 use binius_utils::DeserializeBytes;
 use digest::Output;
-use itertools::chain;
 
 use super::error::Error;
 use crate::{
-	config::{B1, B128, LOG_WORDS_PER_ELEM, PROVER_SMALL_FIELD_ZEROCHECK_CHALLENGES},
+	config::{B1, B128, LOG_WORDS_PER_ELEM},
 	fri::{FRIParams, calculate_n_test_queries},
 	merkle_tree::BinaryMerkleTreeScheme,
-	protocols::{
-		bitand::{AndCheckOutput, UnivariateSkipOutput, verify_univariate_skip},
-		rerand::{self, OperandClaims},
-		shift::{self, WiringEvalClaim, WiringInfo},
-	},
+	protocols::shift::{self, WiringEvalClaim, WiringInfo},
 	reduction::{ReductionOutput, reduce_constraints, verify_public_eval},
 	ring_switch,
 };
@@ -426,63 +421,4 @@ where
 		channel.finish()?;
 		Ok(())
 	}
-}
-
-/// Verifies the batched BitAnd check: `A & B == C` on every row.
-///
-/// This is the univariate-skip zerocheck of `A(Z, X) * B(Z, X) - C(Z, X) == 0` for all rows
-/// `(Z, X)`, where `Z` is the bit index within a 64-bit word and `X` is the row index. Its
-/// multilinear rounds are one sumcheck with the operand-column MLE-checks of `operands`; see
-/// [`rerand`].
-///
-/// # Arguments
-///
-/// - `log_constraint_count`: base-2 logarithm of the row count — the operand column length, which
-///   the prover zero-pads up to a power of two. The single-instance verifier passes `ceil(log2(n))`
-///   for `n` AND constraints; the batched M4 verifier adds its log instance count, since one row
-///   there is an (instance, constraint) pair.
-/// - `eval_domain`: the univariate-skip domain, one dimension above the 64-bit word, already lifted
-///   to `F`. The caller passes it so it matches the shift reduction's domain by construction.
-/// - `operands`: the multiplication reductions' per-bit operand claims. They must be in the
-///   transcript before this runs, since it draws the challenge that folds them.
-/// - `channel`: the verifier channel that reads messages and redraws Fiat-Shamir challenges.
-///
-/// # Errors
-///
-/// Returns an error if any sumcheck round message or the final consistency check fails.
-pub fn verify_bitand_reduction<F, C>(
-	log_constraint_count: usize,
-	eval_domain: &BinarySubspace<F>,
-	operands: &[OperandClaims<'_, C::Elem>],
-	channel: &mut C,
-) -> Result<AndCheckOutput<C::Elem>, Error>
-where
-	F: BinaryField + From<B8>,
-	C: IPVerifierChannel<F>,
-	// Used to make deterministic basis challenges symbolic
-	C::Elem: From<F>,
-{
-	let small_field_zerocheck_challenges = PROVER_SMALL_FIELD_ZEROCHECK_CHALLENGES
-		.into_iter()
-		.take(log_constraint_count)
-		.map(|b8_val| C::Elem::from(F::from(b8_val)))
-		.collect::<Vec<_>>();
-
-	let big_field_zerocheck_challenges =
-		channel.sample_many(log_constraint_count - small_field_zerocheck_challenges.len());
-
-	let zerocheck_challenges =
-		chain!(small_field_zerocheck_challenges, big_field_zerocheck_challenges)
-			.collect::<Vec<_>>();
-
-	let UnivariateSkipOutput { z_challenge, claim } = verify_univariate_skip(channel, eval_domain)?;
-	// The operand columns fold over the 64-point domain: the skip domain less its top dimension.
-	let lagrange = eval_domain
-		.reduce_dim(Word::LOG_BITS)
-		.lagrange_evals(&z_challenge);
-	let rerand = rerand::verify(&zerocheck_challenges, claim, &lagrange, operands, channel)?;
-	Ok(AndCheckOutput {
-		z_challenge,
-		rerand,
-	})
 }
