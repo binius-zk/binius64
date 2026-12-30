@@ -122,7 +122,8 @@ fn check_inner_product_and_evaluate<C: Compute<B128>>(c: &C) {
 		let point = random_scalars::<B128>(&mut rng, log_len);
 		let (a_dev, b_dev) = (c.copy_field_from_host(&a), c.copy_field_from_host(&b));
 		let (a_s, b_s) = (c.as_slice(&a_dev), c.as_slice(&b_dev));
-		let (ip, ev) = c.exec(c.join(c.inner_product(a_s, b_s), c.evaluate(a_s, &point)));
+		let (ip, ev) =
+			c.exec(c.join(c.inner_product(a_s, b_s), c.evaluate_multilinear(a_s, &point)));
 		assert_eq!(ip, a.iter().zip(&b).map(|(&x, &y)| x * y).sum::<B128>());
 		assert_eq!(ev, evaluate(&FieldBuffer::<B128>::from_values(&a), &point));
 	}
@@ -130,7 +131,9 @@ fn check_inner_product_and_evaluate<C: Compute<B128>>(c: &C) {
 
 fn check_fold_words<C: Compute<B128>>(c: &C) {
 	let mut rng = rng();
-	let weights: [B128; 64] = random_scalars::<B128>(&mut rng, 64).try_into().unwrap();
+	let weights: [B128; Word::BITS] = random_scalars::<B128>(&mut rng, Word::BITS)
+		.try_into()
+		.unwrap();
 	for n_words in [1, 5, 64, 100] {
 		let words = random_words(&mut rng, n_words);
 		let dev = c.copy_words_from_host(&words);
@@ -351,8 +354,11 @@ fn mlecheck<C: Compute<B128>>(c: &C) {
 	let n = 10;
 	let mut rng = rng();
 	let point = random_scalars::<B128>(&mut rng, n);
-	let weights: [[B128; 64]; 2] =
-		[0, 1].map(|_| random_scalars::<B128>(&mut rng, 64).try_into().unwrap());
+	let weights: [[B128; Word::BITS]; 2] = [0, 1].map(|_| {
+		random_scalars::<B128>(&mut rng, Word::BITS)
+			.try_into()
+			.unwrap()
+	});
 	let words: Vec<Vec<Word>> = (0..2).map(|_| random_words(&mut rng, 1 << n)).collect();
 	let word_devs: Vec<C::WordVec> = words.iter().map(|w| c.copy_words_from_host(w)).collect();
 

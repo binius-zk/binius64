@@ -223,7 +223,7 @@ impl<F: BinaryField> Compute<F> for FakeDeviceCompute<F> {
 		})
 	}
 
-	fn evaluate<'a>(&self, mle: FakeSlice<'a>, point: &'a [F]) -> Lazy<'a, F> {
+	fn evaluate_multilinear<'a>(&self, mle: FakeSlice<'a>, point: &'a [F]) -> Lazy<'a, F> {
 		let arena = self.arena.clone();
 		Box::new(move || {
 			let mut arena = launch(&arena);
@@ -235,7 +235,7 @@ impl<F: BinaryField> Compute<F> for FakeDeviceCompute<F> {
 		})
 	}
 
-	fn fold_words<'a>(&self, words: FakeWords<'a>, weights: &[F; 64]) -> Lazy<'a, FakeVec>
+	fn fold_words<'a>(&self, words: FakeWords<'a>, weights: &[F; Word::BITS]) -> Lazy<'a, FakeVec>
 	where
 		Self: 'a,
 	{

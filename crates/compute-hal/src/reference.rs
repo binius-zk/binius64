@@ -72,11 +72,11 @@ impl<F: BinaryField> Compute<F> for ReferenceCompute {
 		Box::new(move || inner_product(a.iter().copied(), b.iter().copied()))
 	}
 
-	fn evaluate<'a>(&self, mle: &'a [F], point: &'a [F]) -> Lazy<'a, F> {
+	fn evaluate_multilinear<'a>(&self, mle: &'a [F], point: &'a [F]) -> Lazy<'a, F> {
 		Box::new(move || inner_product(mle.iter().copied(), eq_ind_partial_eval_scalars(point)))
 	}
 
-	fn fold_words<'a>(&self, words: &'a [Word], weights: &[F; 64]) -> Lazy<'a, Vec<F>>
+	fn fold_words<'a>(&self, words: &'a [Word], weights: &[F; Word::BITS]) -> Lazy<'a, Vec<F>>
 	where
 		Self: 'a,
 	{

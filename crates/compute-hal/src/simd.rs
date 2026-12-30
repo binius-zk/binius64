@@ -368,14 +368,18 @@ impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for SimdCompute<P> 
 		Box::new(move || inner_product_par(&a, &b))
 	}
 
-	fn evaluate<'a>(&self, mle: FieldSlice<'a, P>, point: &'a [P::Scalar]) -> Lazy<'a, P::Scalar> {
+	fn evaluate_multilinear<'a>(
+		&self,
+		mle: FieldSlice<'a, P>,
+		point: &'a [P::Scalar],
+	) -> Lazy<'a, P::Scalar> {
 		Box::new(move || evaluate(&mle, point))
 	}
 
 	fn fold_words<'a>(
 		&self,
 		words: &'a [Word],
-		weights: &[P::Scalar; 64],
+		weights: &[P::Scalar; Word::BITS],
 	) -> Lazy<'a, FieldBuffer<P>>
 	where
 		Self: 'a,
