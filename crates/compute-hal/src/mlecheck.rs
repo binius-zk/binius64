@@ -11,26 +11,27 @@
 //! prover, [`MleCheckProver::fold`] only records the challenge; the next `execute` (or `finish`)
 //! applies it inside that fused op. The eq weights are the backend's business (`eq_point`).
 
-use std::iter;
+use std::{iter, ops::Mul};
 
-use binius_field::BinaryField;
+use binius_field::{BinaryField, Field, FieldOps};
 use binius_ip::sumcheck::RoundCoeffs;
 use binius_ip_prover::sumcheck::{common::MleCheckProver, round_state::RoundState};
 
 use crate::{
-	Column, Compute, Elem, PairKernel,
+	Column, Composition, Compute, PairKernel,
 	sumcheck::{RoundKernel, read_folded, round_coeffs},
 };
 
 /// Feeds columns `cols` of the pass (which has `n_in` columns) to `inner`, so claims over different
 /// columns of one store can share a pass.
+#[derive(Clone, Debug)]
 pub struct Pick<K> {
 	n_in: usize,
 	cols: Vec<usize>,
 	inner: K,
 }
 
-impl<F, K: PairKernel<F>> PairKernel<F> for Pick<K> {
+impl<F: Field, K: PairKernel<F>> PairKernel<F> for Pick<K> {
 	fn n_in(&self) -> usize {
 		self.n_in
 	}
@@ -41,7 +42,13 @@ impl<F, K: PairKernel<F>> PairKernel<F> for Pick<K> {
 		2 * self.cols.len() + self.inner.scratch()
 	}
 
-	fn map<T: Elem<F>>(&self, lo: &[T], hi: &[T], scratch: &mut [T], out: &mut [T]) {
+	fn map<T: FieldOps<Scalar = F> + Mul<F, Output = T>>(
+		&self,
+		lo: &[T],
+		hi: &[T],
+		scratch: &mut [T],
+		out: &mut [T],
+	) {
 		let (l, rest) = scratch.split_at_mut(self.cols.len());
 		let (h, rest) = rest.split_at_mut(self.cols.len());
 		for (i, &c) in self.cols.iter().enumerate() {
@@ -51,31 +58,9 @@ impl<F, K: PairKernel<F>> PairKernel<F> for Pick<K> {
 	}
 }
 
-/// `R(1)` of the identity composition: the high half itself.
-pub struct HiKernel;
-
-impl<F> PairKernel<F> for HiKernel {
-	fn n_in(&self) -> usize {
-		1
-	}
-	fn n_out(&self) -> usize {
-		1
-	}
-	fn scratch(&self) -> usize {
-		0
-	}
-	fn map<T: Elem<F>>(&self, _: &[T], hi: &[T], _: &mut [T], out: &mut [T]) {
-		out[0] = hi[0].clone();
-	}
-}
-
 /// `QuadraticMleEvaluator`: `comp` over columns `cols` of an `n_in`-column pass. It emits
-/// `C::DEGREE` slots (`R(1), R(inf), ..`), so the claim's degree is `C::DEGREE`.
-pub const fn quadratic<'c, C>(
-	comp: &'c C,
-	n_in: usize,
-	cols: Vec<usize>,
-) -> Pick<RoundKernel<'c, C>> {
+/// `comp.degree()` slots (`R(1), R(inf), ..`), so the claim's degree is `comp.degree()`.
+pub const fn quadratic(comp: Composition, n_in: usize, cols: Vec<usize>) -> Pick<RoundKernel> {
 	Pick {
 		n_in,
 		cols,
@@ -85,11 +70,11 @@ pub const fn quadratic<'c, C>(
 
 /// `MultilinearEvalEvaluator`: the evaluation claim of column `col` of an `n_in`-column pass. It
 /// emits one slot, so the claim's degree is 1.
-pub fn multilinear_eval(n_in: usize, col: usize) -> Pick<HiKernel> {
+pub fn multilinear_eval(n_in: usize, col: usize) -> Pick<RoundKernel> {
 	Pick {
 		n_in,
 		cols: vec![col],
-		inner: HiKernel,
+		inner: RoundKernel(Composition::Identity),
 	}
 }
 
@@ -97,10 +82,7 @@ pub fn multilinear_eval(n_in: usize, col: usize) -> Pick<HiKernel> {
 /// for degrees 1 and 2, and the general interpolation above.
 fn interpolate_eq<F: BinaryField>(claim: F, alpha: F, slots: &[F]) -> RoundCoeffs<F> {
 	let y0 = (claim - slots[0] * alpha) * (F::ONE - alpha).invert_or_zero();
-	match slots {
-		[y1] => RoundCoeffs(vec![y0, *y1 - y0]),
-		_ => round_coeffs(y0, slots),
-	}
+	round_coeffs(y0, slots)
 }
 
 /// An MLE-check prover for several claims at one point, over the columns of one backend.

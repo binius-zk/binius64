@@ -4,7 +4,7 @@
 
 use binius_alloc::BufferPool;
 use binius_compute_hal::{
-	Column, Composition, Compute, Elem, SimdCompute,
+	Column, Composition, Compute, SimdCompute,
 	mlecheck::{ComputeMleCheckProver, quadratic},
 };
 use binius_field::{FieldOps, PackedField, arch::OptimalPackedB128};
@@ -31,20 +31,6 @@ fn and_constraint<Pf: PackedField>([a, b, c]: [Pf; 3]) -> Pf {
 
 fn and_constraint_infinity<Pf: PackedField>([a, b, _c]: [Pf; 3]) -> Pf {
 	a * b
-}
-
-struct AndC;
-
-impl Composition<F> for AndC {
-	const N_IN: usize = 3;
-	const DEGREE: usize = 2;
-
-	fn eval<T: Elem<F>>(&self, x: &[T]) -> T {
-		x[0].clone() * x[1].clone() - x[2].clone()
-	}
-	fn eval_infinity<T: Elem<F>>(&self, x: &[T]) -> T {
-		x[0].clone() * x[1].clone()
-	}
 }
 
 fn bench_mlecheck(criterion: &mut Criterion) {
@@ -104,7 +90,7 @@ fn bench_mlecheck(criterion: &mut Criterion) {
 				},
 				|(mut transcript, cols): (_, Vec<_>)| {
 					let cols = cols.into_iter().map(Column::Owned).collect();
-					let kernel = quadratic(&AndC, 3, vec![0, 1, 2]);
+					let kernel = quadratic(Composition::MulConstraint, 3, vec![0, 1, 2]);
 					let claims = vec![(eval_claim, 2)];
 					let prover = ComputeMleCheckProver::new(
 						&compute,

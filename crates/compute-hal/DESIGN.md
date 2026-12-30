@@ -5,41 +5,36 @@ Ops return `Self::Future<'a, T>` (a description of work). `join`, `join_all` and
 `join`/`join_all` use rayon. FakeDevice runs ops inside `exec` and counts them; its "op log" is counters
 only, not a replayable command buffer (a `then` closure needs the real result to continue).
 
-Columns are owned by the host and borrowed by futures: read-only ops take `FieldSlice<'a>`, and column
-changing ops take `&'a mut [Column<..>]` (owned or lent). No owned-column threading. The sumcheck round is ONE op,
-`fold_pair_map_reduce(cols, Option<r>, Option<eq_point>, kernel)`, mirroring the real prover's `map_reduce_with_fold`.
+Columns are owned by the host and borrowed by futures: read-only ops take `FieldSlice<'a>`,
+`fold_highest_var` takes `&'a mut Column<..>` (composed with `join_all` across columns), and
+`fold_pair_map_reduce(cols, Option<r>, Option<eq_point>, kernel)` takes `&'a mut [Column<..>]`
+(owned or lent), mirroring the real prover's `map_reduce_with_fold`.
 
-## Size (`wc -l`, incl. docs)
+## Files
 
-| file | LOC |
-|---|---|
-| `lib.rs` (trait, `Column`, `Elem`, `Composition`, `PairKernel` + tuple/`Vec` impls, scalar helpers) | 343 |
-| `mlecheck.rs` (`ComputeMleCheckProver`, `Pick`, `quadratic`, `multilinear_eval`) | 194 |
-| `sumcheck.rs` (`prove`, `RoundKernel`, `interpolate`) | 164 |
-| `reference.rs` / `simd.rs` / `fake.rs` | 148 / 283 / 432 |
-| `tests.rs` (12 tests) / `tests/mlecheck.rs` (7 tests) | 495 / 279 |
-| `benches/mlecheck.rs` | 127 |
+- `lib.rs`: `Compute` trait, `Column`, `Composition` enum, `PairKernel` trait + tuple/`Vec` impls
+- `scalar.rs`: scalar reference helpers shared by backends
+- `mlecheck.rs`: `ComputeMleCheckProver`, `Pick`, `quadratic`, `multilinear_eval`
+- `sumcheck.rs`: `prove`, `RoundKernel`, `interpolate`
+- `reference.rs` / `simd.rs` / `fake.rs`: backends
+- `tests.rs` / `tests/mlecheck.rs` / `benches/mlecheck.rs`: tests and criterion bench
 
-## API (phase 2)
+## API
 
 ```rust
-pub trait Elem<F>: Clone + Default + Send + Sync + Add<Output = Self> + Sub<Output = Self>
-	+ Mul<Output = Self> + Mul<F, Output = Self> {}
-impl<P: PackedField> Elem<P::Scalar> for P {}   // covers Field (width-1 packed); Sym<F> impls it too
+pub enum Composition { Identity, BivariateProduct, MulConstraint, FracAddNumerator, EqMulConstraint }
 
-pub trait Composition<F>: Sync {
-	const N_IN: usize; const DEGREE: usize;
-	fn eval<T: Elem<F>>(&self, x: &[T]) -> T;
-	fn eval_infinity<T: Elem<F>>(&self, x: &[T]) -> T;  // degree-DEGREE homogeneous part
-}
-pub trait PairKernel<F>: Sync {
+#[auto_impl(&)]
+pub trait PairKernel<F: Field>: Send + Sync {
 	fn n_in(&self) -> usize; fn n_out(&self) -> usize; fn scratch(&self) -> usize;
-	fn map<T: Elem<F>>(&self, lo: &[T], hi: &[T], scratch: &mut [T], out: &mut [T]);
+	fn map<T: FieldOps<Scalar = F> + Mul<F, Output = T>>(&self, lo: &[T], hi: &[T], scratch: &mut [T], out: &mut [T]);
 }
 pub enum Column<V, S> { Owned(V), Borrowed(S) }   // Borrowed: read in place, folded into a fresh Owned
+fn evaluate_multilinear<'a>(&self, mle: FieldSlice<'a>, point: &'a [F]) -> Future<'a, F>;
+fn fold_words<'a>(&self, words: WordSlice<'a>, weights: &[F; Word::BITS]) -> Future<'a, FieldVec>;
+fn fold_highest_var<'a, 's: 'a>(&self, col: &'a mut Column<..>, r: F) -> Future<'a, &'a mut Column<..>>;
 fn fold_pair_map_reduce<'a, 's: 'a, K: PairKernel<F> + 'a>(&self, cols: &'a mut [Column<FieldVec, FieldSlice<'s>>],
-	r: Option<F>, eq_point: Option<&'a [F]>, kernel: &'a K) -> Future<'a, Vec<F>>;
-fn fold_highest_var<'a, 's: 'a>(&self, cols: &'a mut [Column<..>], r: F) -> Future<'a, &'a mut [Column<..>]>;
+	r: Option<F>, eq_point: Option<&'a [F]>, kernel: K) -> Future<'a, Vec<F>>;
 ```
 
 `out[j] = sum_i eq(eq_point, i) * kernel(lo_i, hi_i)[j]` over the halved hypercube (bit `k` of `i` pairs with
@@ -50,18 +45,18 @@ fn fold_highest_var<'a, 's: 'a>(&self, cols: &'a mut [Column<..>], r: F) -> Futu
   combine `lo + z (hi - lo)` with `z = eq_point[level]`. The driver passes `point[..n - 1 - round]`.
 - **Wide accumulation** (SIMD, eq path): per chunk `P::wide_mul(kernel_out, eq)` summed in `<P as WideMul>::Output`,
   one `P::reduce` per chunk. `PairKernel` stays in plain `T`; the unweighted path sums plain `P`s.
-- **Point at infinity.** `RoundKernel` outputs `R(1), R(inf), R(b_1), ..., R(b_{d-2})`: `R(1) = comp(hi)`,
-  `R(inf) = eval_infinity(lo + hi)`. The host subtracts `R(inf) X^d` and Lagrange-interpolates the rest, so any
-  degree works (`RoundEvals` handles `D <= 2` only, so the local `interpolate` stays). `DEGREE >= 2` is asserted.
-- **Multiple kernels, one pass.** `PairKernel` is implemented for `(A, B)` and `Vec<K>`: outputs concatenated. Every kernel sees ALL columns and picks its own by index (`Pick`). Static, no dyn. An empty `Vec`
-  constrains nothing (`n_in` 0), so `(quad, vec![])` is a valid kernel; the per-pair `n_in` assert was dropped.
+- **Point at infinity.** `RoundKernel` outputs `R(1), R(inf), R(b_1), ..., R(b_{d-2})` (or just `R(1)` for
+  degree 1): `R(1) = comp(hi)`, `R(inf) = eval_infinity(lo + hi)`. The host subtracts `R(inf) X^d` and
+  Lagrange-interpolates the rest, so any degree works (`RoundEvals` handles `D <= 2` only, so the local
+  `interpolate` stays).
+- **Multiple kernels, one pass.** `PairKernel` is implemented for `(A, B)` and `Vec<K>`: outputs concatenated. Every kernel sees ALL columns and picks its own by index (`Pick`). With `Composition` as a closed enum, `RoundKernel` is a single concrete `Copy` type, so mixed degree-1 and degree-2 claims fit in one `Vec<Pick<RoundKernel>>`. An empty `Vec` constrains nothing (`n_in` 0), so `(quad, vec![])` is a valid kernel.
 
 ## The drivers protocol authors write
 
 Plain sumcheck round: one op, one sync, nothing to thread.
 
 ```rust
-let round = compute.fold_pair_map_reduce(&mut cols, challenges.last().copied(), None, &kernel);
+let round = compute.fold_pair_map_reduce(&mut cols, challenges.last().copied(), None, kernel);
 let evals = compute.exec(round);
 ```
 
@@ -84,8 +79,8 @@ Implements `binius_ip_prover::sumcheck::common::MleCheckProver<F>` exactly, so `
 |---|---|
 | `MleStore` columns | `Vec<Column<FieldVec, FieldSlice<'a>>>`, owned or lent |
 | `EvaluatorGroup` + evaluators | one `PairKernel` (tuple/`Vec` composition) + `claims: Vec<(F, degree)>` |
-| `QuadraticMleEvaluator` | `quadratic(&comp, n_in, cols)` = `Pick<RoundKernel>`, `C::DEGREE` slots |
-| `MultilinearEvalEvaluator` | `multilinear_eval(n_in, col)` = `Pick<HiKernel>`, 1 slot |
+| `QuadraticMleEvaluator` | `quadratic(comp, n_in, cols)` = `Pick<RoundKernel>`, `comp.degree()` slots |
+| `MultilinearEvalEvaluator` | `multilinear_eval(n_in, col)` = `Pick<RoundKernel>` (`Composition::Identity`), 1 slot |
 | `RoundState`, `buffered_challenge` | the same `RoundState`; `challenge: Option<F>` applied by the next fused op |
 | `interpolate_eq` | local: degree 1 is `[y0, y1 - y0]`; degree >= 2 reuses `round_coeffs` (same as `RoundEvals` at 2) |
 
@@ -116,15 +111,16 @@ Same inputs, `HasherChallenger<Sha256>`; asserts equal `finalize()` bytes, final
 
 ## FakeDevice counts (n = 10)
 
-A sync is an `exec` return; a hidden sync is a `then` closure run while a device-computed scalar is
-pending (`inner_product`, `evaluate`, reduction sums, `to_host`). Hidden syncs were 0 in every exec.
+A sync is an `exec` return; a hidden sync is a `then` closure run while a device-computed scalar
+produced by its input future is pending (`inner_product`, `evaluate_multilinear`, reduction sums,
+`to_host`). Hidden syncs were 0 in every exec.
 
-| sumcheck | execs | launches per round exec | final exec | hidden | d2h elems | h2d elems |
+| sumcheck | execs | launches per round exec | final exec launches | hidden | d2h elems | h2d elems |
 |---|---|---|---|---|---|---|
-| bivariate product (deg 2) | 11 | 1 (every round) | 1 | 0 | 22 | 2048 |
-| eq as a column (deg 3) | 13 (2 setup) | 1 | 1 | 0 | 2082 | 3072 |
-| Gruen mle-check (deg 2) | 11 | 1 (every round) | 1 | 0 | 23 | 3072 |
-| port: quadratic + 3 evals, one lent column | 11 | 1 (every round, incl. the borrowed fold) | 1 | 0 | 53 | 3072 |
+| bivariate product (deg 2) | 11 | 1 (every round) | 2 | 0 | 22 | 2048 |
+| eq as a column (deg 3) | 13 (2 setup) | 1 | 4 | 0 | 2082 | 3072 |
+| Gruen mle-check (deg 2) | 11 | 1 (every round) | 3 | 0 | 23 | 3072 |
+| port: quadratic + 3 evals, one lent column | 11 | 1 (every round, incl. the borrowed fold) | 3 | 0 | 53 | 3072 |
 
 Per round the host receives `DEGREE` scalars (`n_out` for the port); the eq-column run's 2082 is the setup
 round trip of `c = a*b`. `fake_device_counts_hidden_sync` shows the hidden-sync counter firing.
@@ -163,7 +159,7 @@ fold-then-map below `LOG_WIDTH`. That one change bought the whole gain. The resi
 ## Pain points
 
 1. **GAT early/late lifetime binding (E0195):** `where Self: 'a` on every op taking a `FieldSlice<'a>`.
-2. **`evaluate` stays a required op:** the `then` closure owns the eq tensor, so no slice of it outlives it.
+2. **`evaluate_multilinear` stays a required op:** the `then` closure owns the eq tensor, so no slice of it outlives it.
 3. `then` is a host closure ("does not read data" is a convention); closures must be `Send`, so kernels are `Sync`.
 
 ## Deviations from the spec

@@ -11,7 +11,7 @@
 //!
 //! Key types:
 //! - [`Compute`]: the backend trait.
-//! - [`Composition`] / [`PairKernel`] / [`Elem`]: the per-element math handed to a backend.
+//! - [`Composition`] / [`PairKernel`]: the per-element math handed to a backend.
 //! - [`ReferenceCompute`], [`SimdCompute`], [`FakeDeviceCompute`]: the backends.
 //! - [`sumcheck::prove`]: the shared mini-prover.
 //!
@@ -26,49 +26,81 @@ pub mod sumcheck;
 #[cfg(test)]
 mod tests;
 
-use std::ops::{Add, Mul, Sub};
+use std::ops::Mul;
 
 use auto_impl::auto_impl;
 use binius_core::word::Word;
-use binius_field::{BinaryField, PackedField};
+use binius_field::{BinaryField, Field, FieldOps};
 pub use fake::{ExecStats, FakeDeviceCompute, Stats};
 pub use reference::ReferenceCompute;
 pub use simd::SimdCompute;
 
-/// What a kernel needs of an element: a scalar, a packed field, or a traced expression node.
-pub trait Elem<F>:
-	Clone
-	+ Default
-	+ Send
-	+ Sync
-	+ Add<Output = Self>
-	+ Sub<Output = Self>
-	+ Mul<Output = Self>
-	+ Mul<F, Output = Self>
-{
+/// The fixed set of multivariate compositions used by Binius64 sumchecks.
+///
+/// Keeping this a closed enum rather than an open trait lets GPU and device backends dispatch
+/// directly to precompiled kernels without runtime expression tracing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Composition {
+	/// `x` (1 input, degree 1; multilinear evaluation claim).
+	Identity,
+	/// `a * b` (2 inputs, degree 2; prodcheck, shift, logUp*, fracadd denominator).
+	BivariateProduct,
+	/// `a * b - c` (3 inputs, degree 2; bitand, binmul, intmul, Spartan mulcheck).
+	MulConstraint,
+	/// `a * d + b * c` (4 inputs, degree 2; fractional-addition numerator).
+	FracAddNumerator,
+	/// `eq * (a * b - c)` (4 inputs, degree 3; explicit-eq MLE-check).
+	EqMulConstraint,
 }
 
-// Every `Field` is a `PackedField` of width 1, so this covers scalars too.
-impl<P: PackedField> Elem<P::Scalar> for P {}
-
-/// A multivariate polynomial applied to the columns of a sumcheck, element by element.
-pub trait Composition<F>: Sync {
+impl Composition {
 	/// Number of input columns.
-	const N_IN: usize;
+	pub const fn n_in(self) -> usize {
+		match self {
+			Self::Identity => 1,
+			Self::BivariateProduct => 2,
+			Self::MulConstraint => 3,
+			Self::FracAddNumerator | Self::EqMulConstraint => 4,
+		}
+	}
+
 	/// Degree of the composition along a line, i.e. in one folded variable.
-	const DEGREE: usize;
+	pub const fn degree(self) -> usize {
+		match self {
+			Self::Identity => 1,
+			Self::BivariateProduct | Self::MulConstraint | Self::FracAddNumerator => 2,
+			Self::EqMulConstraint => 3,
+		}
+	}
 
 	/// Evaluates on one element per column.
-	fn eval<T: Elem<F>>(&self, x: &[T]) -> T;
-	/// The homogeneous part of degree `DEGREE` (e.g. `a * b` for `a * b - c`): the leading
+	pub fn eval<T: FieldOps>(self, x: &[T]) -> T {
+		match self {
+			Self::Identity => x[0].clone(),
+			Self::BivariateProduct => x[0].clone() * &x[1],
+			Self::MulConstraint => x[0].clone() * &x[1] - &x[2],
+			Self::FracAddNumerator => x[0].clone() * &x[3] + x[1].clone() * &x[2],
+			Self::EqMulConstraint => x[0].clone() * (x[1].clone() * &x[2] - &x[3]),
+		}
+	}
+
+	/// The homogeneous part of degree `self.degree()` (e.g. `a * b` for `a * b - c`): the leading
 	/// coefficient of the composition along a line with direction `x`.
-	fn eval_infinity<T: Elem<F>>(&self, x: &[T]) -> T;
+	pub fn eval_infinity<T: FieldOps>(self, x: &[T]) -> T {
+		match self {
+			Self::Identity => x[0].clone(),
+			Self::BivariateProduct => x[0].clone() * &x[1],
+			Self::MulConstraint => x[0].clone() * &x[1],
+			Self::FracAddNumerator => x[0].clone() * &x[3] + x[1].clone() * &x[2],
+			Self::EqMulConstraint => x[0].clone() * &x[1] * &x[2],
+		}
+	}
 }
 
 /// The per-pair work of [`Compute::fold_pair_map_reduce`]. Every kernel sees all columns; kernels
 /// that share a pass pick their columns by index.
 #[auto_impl(&)]
-pub trait PairKernel<F>: Send + Sync {
+pub trait PairKernel<F: Field>: Send + Sync {
 	/// Number of input columns.
 	fn n_in(&self) -> usize;
 	/// Number of outputs, each summed over all pairs.
@@ -77,11 +109,17 @@ pub trait PairKernel<F>: Send + Sync {
 	fn scratch(&self) -> usize;
 
 	/// Maps the low and high half entries of one pair of every column to `n_out` values.
-	fn map<T: Elem<F>>(&self, lo: &[T], hi: &[T], scratch: &mut [T], out: &mut [T]);
+	fn map<T: FieldOps<Scalar = F> + Mul<F, Output = T>>(
+		&self,
+		lo: &[T],
+		hi: &[T],
+		scratch: &mut [T],
+		out: &mut [T],
+	);
 }
 
 /// Two kernels in one pass; outputs are concatenated.
-impl<F, A: PairKernel<F>, B: PairKernel<F>> PairKernel<F> for (A, B) {
+impl<F: Field, A: PairKernel<F>, B: PairKernel<F>> PairKernel<F> for (A, B) {
 	fn n_in(&self) -> usize {
 		self.0.n_in()
 	}
@@ -91,7 +129,13 @@ impl<F, A: PairKernel<F>, B: PairKernel<F>> PairKernel<F> for (A, B) {
 	fn scratch(&self) -> usize {
 		self.0.scratch() + self.1.scratch()
 	}
-	fn map<T: Elem<F>>(&self, lo: &[T], hi: &[T], scratch: &mut [T], out: &mut [T]) {
+	fn map<T: FieldOps<Scalar = F> + Mul<F, Output = T>>(
+		&self,
+		lo: &[T],
+		hi: &[T],
+		scratch: &mut [T],
+		out: &mut [T],
+	) {
 		let (s0, s1) = scratch.split_at_mut(self.0.scratch());
 		let (o0, o1) = out.split_at_mut(self.0.n_out());
 		self.0.map(lo, hi, s0, o0);
@@ -100,7 +144,7 @@ impl<F, A: PairKernel<F>, B: PairKernel<F>> PairKernel<F> for (A, B) {
 }
 
 /// Any number of kernels of one type in one pass; outputs are concatenated.
-impl<F, K: PairKernel<F>> PairKernel<F> for Vec<K> {
+impl<F: Field, K: PairKernel<F>> PairKernel<F> for Vec<K> {
 	fn n_in(&self) -> usize {
 		// An empty `Vec` adds no kernels, so it constrains nothing.
 		self.first().map_or(0, K::n_in)
@@ -111,7 +155,13 @@ impl<F, K: PairKernel<F>> PairKernel<F> for Vec<K> {
 	fn scratch(&self) -> usize {
 		self.iter().map(|k| k.scratch()).sum()
 	}
-	fn map<T: Elem<F>>(&self, lo: &[T], hi: &[T], mut scratch: &mut [T], mut out: &mut [T]) {
+	fn map<T: FieldOps<Scalar = F> + Mul<F, Output = T>>(
+		&self,
+		lo: &[T],
+		hi: &[T],
+		mut scratch: &mut [T],
+		mut out: &mut [T],
+	) {
 		for k in self {
 			assert_eq!(k.n_in(), self[0].n_in());
 			let (s, rest_s) = scratch.split_at_mut(k.scratch());

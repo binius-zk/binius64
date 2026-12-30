@@ -4,13 +4,13 @@
 //!
 //! Rounds bind the highest variable first, matching `binius_ip::sumcheck::verify`.
 
-use std::iter;
+use std::{iter, ops::Mul};
 
-use binius_field::{BinaryField, BinaryField1b, ExtensionField};
+use binius_field::{BinaryField, BinaryField1b, ExtensionField, FieldOps};
 use binius_ip::sumcheck::RoundCoeffs;
 use binius_transcript::{ProverTranscript, fiat_shamir::Challenger};
 
-use crate::{Column, Composition, Compute, Elem, PairKernel};
+use crate::{Column, Composition, Compute, PairKernel};
 
 /// The finite evaluation points of the round polynomial a [`RoundKernel`] reports, after `X = 1`:
 /// `b_1, ..., b_{d-2}`. The round polynomial is also sampled at `X = infinity`.
@@ -19,33 +19,48 @@ pub(crate) fn extra_points<F: BinaryField>(degree: usize) -> impl Iterator<Item 
 }
 
 /// Turns a [`Composition`] into a [`PairKernel`] whose outputs are the round polynomial at
-/// `1, infinity, b_1, ..., b_{d-2}`, the order of `binius_ip_prover::sumcheck::round_evals`.
+/// `1, infinity, b_1, ..., b_{d-2}`, the order of `binius_ip_prover::sumcheck::round_evals`
+/// (or just `1` for degree-1 compositions).
 ///
 /// The line through `lo` and `hi` is `lo + X (lo + hi)`. At `X = 1` that is `hi`. The leading
 /// coefficient (`X = infinity`) is the top-degree part at the direction `lo + hi`.
-pub struct RoundKernel<'c, C>(pub &'c C);
+#[derive(Clone, Copy, Debug)]
+pub struct RoundKernel(pub Composition);
 
-impl<F: BinaryField, C: Composition<F>> PairKernel<F> for RoundKernel<'_, C> {
+impl<F: BinaryField> PairKernel<F> for RoundKernel {
 	fn n_in(&self) -> usize {
-		C::N_IN
+		self.0.n_in()
 	}
 	fn n_out(&self) -> usize {
-		C::DEGREE
+		self.0.degree()
 	}
 	fn scratch(&self) -> usize {
-		C::N_IN
+		if self.0.degree() == 1 {
+			0
+		} else {
+			self.0.n_in()
+		}
 	}
 
-	fn map<T: Elem<F>>(&self, lo: &[T], hi: &[T], scratch: &mut [T], out: &mut [T]) {
-		assert!(C::DEGREE >= 2);
+	fn map<T: FieldOps<Scalar = F> + Mul<F, Output = T>>(
+		&self,
+		lo: &[T],
+		hi: &[T],
+		scratch: &mut [T],
+		out: &mut [T],
+	) {
 		out[0] = self.0.eval(hi);
+		let degree = self.0.degree();
+		if degree == 1 {
+			return;
+		}
 		for (s, (l, h)) in iter::zip(&mut *scratch, iter::zip(lo, hi)) {
-			*s = l.clone() + h.clone();
+			*s = l.clone() + h;
 		}
 		out[1] = self.0.eval_infinity(scratch);
-		for (o, x) in iter::zip(&mut out[2..], extra_points::<F>(C::DEGREE)) {
+		for (o, x) in iter::zip(&mut out[2..], extra_points::<F>(degree)) {
 			for (s, (l, h)) in iter::zip(&mut *scratch, iter::zip(lo, hi)) {
-				*s = l.clone() + (l.clone() + h.clone()) * x;
+				*s = l.clone() + (l.clone() + h) * x;
 			}
 			*o = self.0.eval(scratch);
 		}
@@ -80,6 +95,9 @@ pub(crate) fn interpolate<F: BinaryField>(xs: &[F], ys: &[F]) -> Vec<F> {
 /// Subtracting `R(inf) X^d` leaves a degree `d - 1` polynomial, which the `d` finite points fix.
 /// (`binius_ip_prover`'s `RoundEvals` does the same for `d <= 2` only.)
 pub(crate) fn round_coeffs<F: BinaryField>(y0: F, evals: &[F]) -> RoundCoeffs<F> {
+	if let [y1] = evals {
+		return RoundCoeffs(vec![y0, *y1 - y0]);
+	}
 	let d = evals.len();
 	let y_inf = evals[1];
 	let xs: Vec<F> = [F::ZERO, F::ONE]
@@ -104,9 +122,9 @@ pub(crate) fn round_coeffs<F: BinaryField>(y0: F, evals: &[F]) -> RoundCoeffs<F>
 /// downloads the column evaluations.
 ///
 /// Returns the challenges (highest variable first) and the final evaluation of every column.
-pub fn prove<F, C, Comp, Ch>(
+pub fn prove<F, C, Ch>(
 	compute: &C,
-	comp: &Comp,
+	comp: Composition,
 	n_vars: usize,
 	cols: Vec<C::FieldVec>,
 	claim: F,
@@ -115,7 +133,6 @@ pub fn prove<F, C, Comp, Ch>(
 where
 	F: BinaryField,
 	C: Compute<F>,
-	Comp: Composition<F>,
 	Ch: Challenger,
 {
 	assert!(n_vars > 0);
@@ -126,7 +143,7 @@ where
 
 	for _ in 0..n_vars {
 		let round =
-			compute.fold_pair_map_reduce(&mut cols, challenges.last().copied(), None, &kernel);
+			compute.fold_pair_map_reduce(&mut cols, challenges.last().copied(), None, kernel);
 		let evals = compute.exec(round);
 
 		// The claim fixes R(0) = sum - R(1).

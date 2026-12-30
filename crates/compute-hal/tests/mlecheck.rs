@@ -4,8 +4,9 @@
 
 use binius_alloc::GlobalAllocator;
 use binius_compute_hal::{
-	Column, Composition, Compute, Elem, FakeDeviceCompute, ReferenceCompute, SimdCompute,
-	mlecheck::{ComputeMleCheckProver, HiKernel, Pick, multilinear_eval, quadratic},
+	Column, Composition, Compute, FakeDeviceCompute, ReferenceCompute, SimdCompute,
+	mlecheck::{ComputeMleCheckProver, Pick, multilinear_eval, quadratic},
+	sumcheck::RoundKernel,
 };
 use binius_field::{Ghash128b as F, arch::OptimalPackedB128 as P};
 use binius_ip_prover::sumcheck::{
@@ -29,20 +30,6 @@ type Transcript = ProverTranscript<HasherChallenger<sha2::Sha256>>;
 type Simd = SimdCompute<P>;
 /// Transcript bytes, final evals and challenges.
 type Out = (Vec<u8>, Vec<F>, Vec<F>);
-
-struct AndC;
-
-impl Composition<F> for AndC {
-	const N_IN: usize = 3;
-	const DEGREE: usize = 2;
-
-	fn eval<T: Elem<F>>(&self, x: &[T]) -> T {
-		x[0].clone() * x[1].clone() - x[2].clone()
-	}
-	fn eval_infinity<T: Elem<F>>(&self, x: &[T]) -> T {
-		x[0].clone() * x[1].clone()
-	}
-}
 
 /// Three columns `a, b, c` over `n` variables, a point, and the honest claims: the eq-weighted
 /// sum of `a * b - c`, then of each column.
@@ -134,8 +121,7 @@ fn bufs(i: &Inst) -> Vec<FieldBuffer<P>> {
 	i.cols.iter().map(|c| FieldBuffer::from_values(c)).collect()
 }
 
-/// The HAL prover of `real`; `lent` is the backend copy of the last column. Its kernel is a
-/// tuple (quadratic, evals), the evals empty if `!evals`.
+/// The HAL prover of `real`; `lent` is the backend copy of the last column.
 fn hal<'a, C: Compute<F>>(
 	c: &'a C,
 	lent: Option<&'a C::FieldVec>,
@@ -146,12 +132,10 @@ fn hal<'a, C: Compute<F>>(
 		(2, Some(l)) => Column::Borrowed(c.as_slice(l)),
 		_ => Column::Owned(c.copy_field_from_host(v)),
 	});
-	let kernel = (
-		quadratic(&AndC, 3, vec![0, 1, 2]),
-		(0..3 * usize::from(evals))
-			.map(|k| multilinear_eval(3, k))
-			.collect::<Vec<_>>(),
-	);
+	let mut kernel = vec![quadratic(Composition::MulConstraint, 3, vec![0, 1, 2])];
+	if evals {
+		kernel.extend((0..3).map(|k| multilinear_eval(3, k)));
+	}
 	let mut claims = vec![(i.quad, 2)];
 	claims.extend(i.evals.iter().take(3 * usize::from(evals)).map(|&e| (e, 1)));
 	ComputeMleCheckProver::new(c, cols.collect(), kernel, claims, i.point.clone())
@@ -162,7 +146,7 @@ fn hal_evals<'a, C: Compute<F>>(c: &'a C, i: &Inst) -> impl MleCheckProver<F> + 
 		.cols
 		.iter()
 		.map(|v| Column::Owned(c.copy_field_from_host(v)));
-	let kernel: Vec<Pick<HiKernel>> = (0..3).map(|k| multilinear_eval(3, k)).collect();
+	let kernel: Vec<Pick<RoundKernel>> = (0..3).map(|k| multilinear_eval(3, k)).collect();
 	let claims = i.evals.iter().map(|&e| (e, 1)).collect();
 	ComputeMleCheckProver::new(c, cols.collect(), kernel, claims, i.point.clone())
 }

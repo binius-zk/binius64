@@ -2,31 +2,38 @@
 
 //! Scalar reference implementations shared by the backends.
 
+use std::ops::Mul;
+
 use binius_core::word::Word;
-use binius_field::Field;
+use binius_field::{Field, FieldOps};
 use binius_math::multilinear::eq::eq_ind_partial_eval_scalars;
 
-use crate::{Elem, PairKernel};
+use crate::PairKernel;
 
 /// Sums `kernel` over the pairs `range`, with `get(col, i)` giving the `(lo, hi)` entries. Each
 /// output is weighted by `eq[i]` if given. Buffers are allocated once per call.
-pub fn reduce_pairs<F: Field, T: Elem<F>, K: PairKernel<F>>(
+pub fn reduce_pairs<F, T, K>(
 	kernel: &K,
 	range: std::ops::Range<usize>,
 	get: impl Fn(usize, usize) -> (T, T),
 	eq: Option<&[F]>,
-) -> Vec<T> {
-	let (mut lo, mut hi) = (vec![T::default(); kernel.n_in()], vec![T::default(); kernel.n_in()]);
-	let mut scratch = vec![T::default(); kernel.scratch()];
-	let mut out = vec![T::default(); kernel.n_out()];
-	let mut acc = vec![T::default(); kernel.n_out()];
+) -> Vec<T>
+where
+	F: Field,
+	T: FieldOps<Scalar = F> + Mul<F, Output = T>,
+	K: PairKernel<F>,
+{
+	let (mut lo, mut hi) = (vec![T::zero(); kernel.n_in()], vec![T::zero(); kernel.n_in()]);
+	let mut scratch = vec![T::zero(); kernel.scratch()];
+	let mut out = vec![T::zero(); kernel.n_out()];
+	let mut acc = vec![T::zero(); kernel.n_out()];
 	for i in range {
 		for c in 0..kernel.n_in() {
 			(lo[c], hi[c]) = get(c, i);
 		}
 		kernel.map(&lo, &hi, &mut scratch, &mut out);
 		for (a, o) in acc.iter_mut().zip(&out) {
-			*a = a.clone() + eq.map_or_else(|| o.clone(), |eq| o.clone() * eq[i]);
+			*a += eq.map_or_else(|| o.clone(), |eq| o.clone() * eq[i]);
 		}
 	}
 	acc
