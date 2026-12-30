@@ -1,13 +1,21 @@
 // Copyright 2025 Irreducible Inc.
 // Copyright 2026 The Binius Developers
-use std::{fs, path::Path};
+use std::{
+	fs,
+	path::{Component, Path, PathBuf},
+};
 
 use anyhow::Result;
-use binius_core::constraint_system::{ConstraintSystem, Proof, ValueVec, ValuesData, ValuesRef};
+use binius_core::constraint_system::{
+	Proof, ValuesRef,
+	m4::{ConstraintSystemM4, WitnessM4},
+};
 use binius_frontend::{CircuitBuilder, CircuitStat};
 use binius_hash::{Blake3HashSuite, StdHashSuite};
 use binius_hash_prover::ParallelHashSuite;
+use binius_prover::KeyCollection;
 use binius_utils::serialization::{DeserializeBytes, SerializeBytes};
+use binius_verifier::IOPVerifierM4;
 use clap::{Arg, ArgMatches, Args, Command, FromArgMatches};
 use digest::Output;
 
@@ -62,15 +70,15 @@ fn maybe_write_proof(proof_bytes: &[u8], output: Option<&str>) -> Result<()> {
 
 /// Prove and verify with the given `HashSuite`, branching on `zk`.
 fn prove_with_hash_suite<H>(
-	cs: ConstraintSystem,
+	cs: &ConstraintSystemM4,
 	log_inv_rate: usize,
 	zk: bool,
 	message: Option<&[u8]>,
-	witness: &ValueVec,
+	witness: &WitnessM4,
 	output: Option<&str>,
 ) -> Result<()>
 where
-	H: ParallelHashSuite + Clone,
+	H: ParallelHashSuite,
 	Output<H::LeafHash>: SerializeBytes + DeserializeBytes,
 {
 	if zk {
@@ -89,15 +97,15 @@ where
 
 /// Verify a proof with the given `HashSuite`, branching on `zk`.
 fn verify_with_hash_suite<H>(
-	cs: ConstraintSystem,
+	cs: &ConstraintSystemM4,
 	log_inv_rate: usize,
 	zk: bool,
 	message: Option<&[u8]>,
-	witness: &ValueVec,
+	witness: &WitnessM4,
 	proof_bytes: Vec<u8>,
 ) -> Result<()>
 where
-	H: ParallelHashSuite + Clone,
+	H: ParallelHashSuite,
 	Output<H::LeafHash>: SerializeBytes + DeserializeBytes,
 {
 	if zk {
@@ -115,12 +123,12 @@ where
 /// This is deliberately not generic. A non-generic function is codegen'd once, in this library,
 /// so every example binary links one copy of the proving stack instead of instantiating its own.
 fn prove_dispatch(
-	cs: ConstraintSystem,
+	cs: &ConstraintSystemM4,
 	log_inv_rate: usize,
 	hash_suite: HashSuiteType,
 	zk: bool,
 	message: Option<&[u8]>,
-	witness: &ValueVec,
+	witness: &WitnessM4,
 	output: Option<&str>,
 ) -> Result<()> {
 	match hash_suite {
@@ -139,12 +147,12 @@ fn prove_dispatch(
 ///
 /// Non-generic for the same reason as [`prove_dispatch`].
 fn verify_dispatch(
-	cs: ConstraintSystem,
+	cs: &ConstraintSystemM4,
 	log_inv_rate: usize,
 	hash_suite: HashSuiteType,
 	zk: bool,
 	message: Option<&[u8]>,
-	witness: &ValueVec,
+	witness: &WitnessM4,
 	proof_bytes: Vec<u8>,
 ) -> Result<()> {
 	match hash_suite {
@@ -173,42 +181,116 @@ fn verify_dispatch(
 	}
 }
 
+/// Resolve an output path to a normalized, canonicalized form so equivalent destinations
+/// (relative vs absolute, `.`/`..` segments, symlinks) compare equal even before creation.
+fn resolve_output_path(path: &Path) -> Result<PathBuf> {
+	let abs = std::path::absolute(path)
+		.map_err(|e| anyhow::anyhow!("Failed to resolve path '{}': {e}", path.display()))?;
+
+	let mut resolved = PathBuf::new();
+	for component in abs.components() {
+		match component {
+			Component::CurDir => {}
+			Component::ParentDir => {
+				if resolved.exists()
+					&& let Ok(canon) = fs::canonicalize(&resolved)
+				{
+					resolved = canon;
+				}
+				resolved.pop();
+			}
+			other => {
+				resolved.push(other);
+				if let Ok(meta) = fs::symlink_metadata(&resolved)
+					&& meta.file_type().is_symlink()
+					&& !resolved.exists()
+				{
+					anyhow::bail!(
+						"Refusing to write through dangling symlink '{}'",
+						path.display()
+					);
+				}
+				if resolved.exists()
+					&& let Ok(canon) = fs::canonicalize(&resolved)
+				{
+					resolved = canon;
+				}
+			}
+		}
+	}
+	Ok(resolved)
+}
+
+/// Returns `true` if `a` and `b` name the same destination file (including existing hard links on
+/// Unix).
+fn paths_alias(resolved_a: &Path, resolved_b: &Path) -> bool {
+	if resolved_a == resolved_b {
+		return true;
+	}
+	#[cfg(unix)]
+	if let (Ok(meta_a), Ok(meta_b)) = (fs::metadata(resolved_a), fs::metadata(resolved_b)) {
+		use std::os::unix::fs::MetadataExt;
+		return meta_a.dev() == meta_b.dev() && meta_a.ino() == meta_b.ino();
+	}
+	false
+}
+
 /// Write whichever of the proving-job artifacts were given a path.
 ///
 /// Non-generic for the same reason as [`prove_dispatch`].
 fn save_artifacts(
-	cs: &ConstraintSystem,
-	witness: &ValueVec,
+	cs: &ConstraintSystemM4,
+	witness: &WitnessM4,
 	cs_path: Option<&str>,
 	pub_witness_path: Option<&str>,
-	non_pub_data_path: Option<&str>,
+	witness_path: Option<&str>,
 	key_collection_path: Option<&str>,
 ) -> Result<()> {
+	let requested = [
+		("--cs-path", cs_path),
+		("--pub-witness-path", pub_witness_path),
+		("--witness-path", witness_path),
+		("--key-collection-path", key_collection_path),
+	]
+	.into_iter()
+	.filter_map(|(flag, path)| path.map(|p| (flag, p)))
+	.map(|(flag, path)| Ok((flag, path, resolve_output_path(Path::new(path))?)))
+	.collect::<Result<Vec<_>>>()?;
+
+	for (i, (flag_a, path_a, resolved_a)) in requested.iter().enumerate() {
+		for (flag_b, path_b, resolved_b) in &requested[i + 1..] {
+			if paths_alias(resolved_a, resolved_b) {
+				anyhow::bail!(
+					"Conflicting output paths '{path_a}' ({flag_a}) and '{path_b}' ({flag_b}) \
+					 resolve to the same destination"
+				);
+			}
+		}
+	}
+
 	if let Some(path) = cs_path {
 		write_serialized(cs, path)?;
 		tracing::info!("Constraint system saved to '{}'", path);
 	}
 
 	if let Some(path) = pub_witness_path {
-		// Only the inout values: the constants ride along in the constraint system.
-		write_serialized(&ValuesRef::new(witness.inout()), path)?;
-		tracing::info!("Inout witness saved to '{}'", path);
+		// Only main's inout values: the constants ride along in the constraint system.
+		write_serialized(&ValuesRef::new(witness.main.inout()), path)?;
+		tracing::info!("Public inout witness saved to '{}'", path);
 	}
 
-	if let Some(path) = non_pub_data_path {
-		write_serialized(&ValuesRef::new(witness.non_public()), path)?;
-		tracing::info!("Non-public witness saved to '{}'", path);
+	if let Some(path) = witness_path {
+		write_serialized(witness, path)?;
+		tracing::info!("Witness saved to '{}'", path);
 	}
 
 	if let Some(path) = key_collection_path {
-		let key_collection_scope = tracing::info_span!("Building key collection").entered();
-		let key_collection = binius_prover::protocols::shift::KeyCollection::build(
-			cs,
-			binius_core::constraint_system::InoutSegment::Public,
-		);
+		let key_collection_scope = tracing::info_span!("Building key collections").entered();
+		let iop_verifier = IOPVerifierM4::new(cs);
+		let key_collections = binius_prover::build_key_collections(&iop_verifier);
 		drop(key_collection_scope);
-		write_serialized(&key_collection, path)?;
-		tracing::info!("Key collection saved to '{}'", path);
+		write_serialized(&key_collections, path)?;
+		tracing::info!("Key collections saved to '{}'", path);
 	}
 
 	Ok(())
@@ -223,12 +305,9 @@ fn run_load_prove(matches: &ArgMatches) -> Result<()> {
 	let cs_path = matches
 		.get_one::<String>("cs_path")
 		.expect("cs_path is required");
-	let pub_witness_path = matches
-		.get_one::<String>("pub_witness_path")
-		.expect("pub_witness_path is required");
-	let non_pub_data_path = matches
-		.get_one::<String>("non_pub_data_path")
-		.expect("non_pub_data_path is required");
+	let witness_path = matches
+		.get_one::<String>("witness_path")
+		.expect("witness_path is required");
 	let key_collection_path = matches.get_one::<String>("key_collection_path").cloned();
 	let log_inv_rate = *matches
 		.get_one::<u32>("log_inv_rate")
@@ -239,44 +318,42 @@ fn run_load_prove(matches: &ArgMatches) -> Result<()> {
 
 	// Load constraint system
 	let cs_load_scope = tracing::info_span!("Loading constraint system").entered();
-	let cs: ConstraintSystem = read_deserialized(cs_path)?;
+	let cs = read_deserialized::<ConstraintSystemM4>(cs_path)?;
 	tracing::info!("Constraint system loaded from '{}'", cs_path);
 	drop(cs_load_scope);
 
-	// Load pre-built KeyCollection if path provided
-	let maybe_key_collection = key_collection_path
-		.map(|kc_path| -> Result<_> {
-			let kc_load_scope = tracing::info_span!("Loading key collection").entered();
-			let key_collection: binius_prover::KeyCollection = read_deserialized(&kc_path)?;
-			tracing::info!("Key collection loaded from '{kc_path}'");
+	// Load pre-built key collections if path provided
+	let maybe_key_collections = key_collection_path
+		.map(|kc_path| -> Result<Vec<KeyCollection>> {
+			let kc_load_scope = tracing::info_span!("Loading key collections").entered();
+			let key_collections = read_deserialized::<Vec<KeyCollection>>(&kc_path)?;
+			tracing::info!("Key collections loaded from '{kc_path}'");
 			drop(kc_load_scope);
-			Ok(key_collection)
+			Ok(key_collections)
 		})
 		.transpose()?;
 
 	// Load witness data
 	let witness_load_scope = tracing::info_span!("Loading witness data").entered();
-	let inout: ValuesData = read_deserialized(pub_witness_path)?;
-	tracing::info!("Public inout values loaded from '{}'", pub_witness_path);
-
-	let non_pub_data: ValuesData = read_deserialized(non_pub_data_path)?;
-	tracing::info!("Non-public data loaded from '{}'", non_pub_data_path);
-
-	// Reconstruct the full witness from its two segments
-	let witness = cs.value_vec_from_data(&inout, &non_pub_data);
+	let witness_buf = fs::read(witness_path)
+		.map_err(|e| anyhow::anyhow!("Failed to read file '{}': {}", witness_path, e))?;
+	let witness = WitnessM4::deserialize(witness_buf.as_slice(), &cs).map_err(|e| {
+		anyhow::anyhow!("Failed to deserialize witness from '{}': {}", witness_path, e)
+	})?;
+	tracing::info!("Witness loaded from '{}'", witness_path);
 	drop(witness_load_scope);
 
 	match hash_suite {
 		HashSuiteType::Sha256 => {
 			tracing::info!("Using SHA-256 hash suite for Merkle tree");
 			let (verifier, prover) =
-				setup::<StdHashSuite>(cs, log_inv_rate as usize, maybe_key_collection)?;
+				setup::<StdHashSuite>(&cs, log_inv_rate as usize, maybe_key_collections)?;
 			prove_verify(&verifier, &prover, &witness)?;
 		}
 		HashSuiteType::Blake3 => {
 			tracing::info!("Using Blake3 hash suite for Merkle tree");
 			let (verifier, prover) =
-				setup::<Blake3HashSuite>(cs, log_inv_rate as usize, maybe_key_collection)?;
+				setup::<Blake3HashSuite>(&cs, log_inv_rate as usize, maybe_key_collections)?;
 			prove_verify(&verifier, &prover, &witness)?;
 		}
 	};
@@ -491,14 +568,14 @@ fn build_bless_snapshot_subcommand<E: ExampleCircuit>() -> Command {
 
 fn build_save_subcommand<E: ExampleCircuit>() -> Command {
 	let mut cmd = Command::new("save").about(
-		"Save constraint system, public inout values, non-public data, and key collection to files if paths are provided",
+		"Save constraint system, public inout values, M4 witness, and key collections to files if paths are provided",
 	);
 	cmd = cmd
 		.arg(
 			Arg::new("cs_path")
 				.long("cs-path")
 				.value_name("PATH")
-				.help("Output path for the constraint system binary"),
+				.help("Output path for the M4 constraint system binary"),
 		)
 		.arg(
 			Arg::new("pub_witness_path")
@@ -507,16 +584,16 @@ fn build_save_subcommand<E: ExampleCircuit>() -> Command {
 				.help("Output path for the public inout values binary"),
 		)
 		.arg(
-			Arg::new("non_pub_data_path")
-				.long("non-pub-data-path")
+			Arg::new("witness_path")
+				.long("witness-path")
 				.value_name("PATH")
-				.help("Output path for the non-public data (witness + internal) binary"),
+				.help("Output path for the full M4 witness binary"),
 		)
 		.arg(
 			Arg::new("key_collection_path")
 				.long("key-collection-path")
 				.value_name("PATH")
-				.help("Output path for the key collection binary (for fast prover setup)"),
+				.help("Output path for the key collections binary (for fast prover setup)"),
 		);
 	cmd = E::Params::augment_args(cmd);
 	cmd = E::Instance::augment_args(cmd);
@@ -525,33 +602,26 @@ fn build_save_subcommand<E: ExampleCircuit>() -> Command {
 
 fn build_load_prove_subcommand() -> Command {
 	Command::new("load-prove")
-		.about("Load constraint system, witness data, and optionally key collection from files and generate/verify proof")
+		.about("Load constraint system, witness, and optionally key collections from files and generate/verify proof")
 		.arg(
 			Arg::new("cs_path")
 				.long("cs-path")
 				.value_name("PATH")
-				.help("Input path for the constraint system binary")
+				.help("Input path for the M4 constraint system binary")
 				.required(true),
 		)
 		.arg(
-			Arg::new("pub_witness_path")
-				.long("pub-witness-path")
+			Arg::new("witness_path")
+				.long("witness-path")
 				.value_name("PATH")
-				.help("Input path for the public inout values binary")
-				.required(true),
-		)
-		.arg(
-			Arg::new("non_pub_data_path")
-				.long("non-pub-data-path")
-				.value_name("PATH")
-				.help("Input path for the non-public data (witness + internal) binary")
+				.help("Input path for the full M4 witness binary")
 				.required(true),
 		)
 		.arg(
 			Arg::new("key_collection_path")
 				.long("key-collection-path")
 				.value_name("PATH")
-				.help("Input path for the key collection binary (optional, for fast prover setup)"),
+				.help("Input path for the key collections binary (optional, for fast prover setup)"),
 		)
 		.arg(
 			Arg::new("log_inv_rate")
@@ -713,11 +783,11 @@ fn run_prove<E: ExampleCircuit>(matches: &ArgMatches) -> Result<()> {
 	let build_scope = tracing::info_span!("Building circuit").entered();
 	let mut builder = CircuitBuilder::new();
 	let example = E::build(params, &mut builder)?;
-	let circuit = builder.build();
+	let circuit = builder.build_m4();
 	drop(build_scope);
 
 	// Set up prover and verifier
-	let cs = circuit.constraint_system().clone();
+	let cs = circuit.to_constraint_system();
 
 	// Population of the input to the witness and then evaluating the circuit.
 	let witness_population = tracing::info_span!(
@@ -726,15 +796,13 @@ fn run_prove<E: ExampleCircuit>(matches: &ArgMatches) -> Result<()> {
 		perfetto_category = "operation"
 	)
 	.entered();
-	let mut filler = circuit.new_witness_filler();
-	tracing::info_span!("Input population")
-		.in_scope(|| example.populate_witness(instance, &mut filler))?;
-	tracing::info_span!("Circuit evaluation")
-		.in_scope(|| circuit.populate_wire_witness(&mut filler))?;
-	let witness = filler.into_value_vec();
+	let witness = circuit.try_generate_witness(|filler| {
+		tracing::info_span!("Input population")
+			.in_scope(|| example.populate_witness(instance, filler))
+	})?;
 	drop(witness_population);
 
-	prove_dispatch(cs, log_inv_rate as usize, hash_suite, zk, message, &witness, output.as_deref())
+	prove_dispatch(&cs, log_inv_rate as usize, hash_suite, zk, message, &witness, output.as_deref())
 }
 
 fn run_stat<E: ExampleCircuit>(matches: &ArgMatches) -> Result<()> {
@@ -744,10 +812,10 @@ fn run_stat<E: ExampleCircuit>(matches: &ArgMatches) -> Result<()> {
 	// Build the circuit
 	let mut builder = CircuitBuilder::new();
 	let _example = E::build(params, &mut builder)?;
-	let circuit = builder.build();
+	let circuit = builder.build_m4();
 
 	// Print statistics
-	let stat = CircuitStat::collect(&circuit);
+	let stat = CircuitStat::collect(&circuit.main.circuit);
 	print!("{}", stat);
 
 	Ok(())
@@ -760,10 +828,10 @@ fn run_composition<E: ExampleCircuit>(matches: &ArgMatches) -> Result<()> {
 	// Build the circuit
 	let mut builder = CircuitBuilder::new();
 	let _example = E::build(params, &mut builder)?;
-	let circuit = builder.build();
+	let circuit = builder.build_m4();
 
 	// Print composition
-	let dump = circuit.simple_json_dump();
+	let dump = circuit.main.circuit.simple_json_dump();
 	println!("{}", dump);
 
 	Ok(())
@@ -776,10 +844,10 @@ fn run_check_snapshot<E: ExampleCircuit>(matches: &ArgMatches, circuit_name: &st
 	// Build the circuit
 	let mut builder = CircuitBuilder::new();
 	let _example = E::build(params, &mut builder)?;
-	let circuit = builder.build();
+	let circuit = builder.build_m4();
 
 	// Check snapshot
-	crate::snapshot::check_snapshot(circuit_name, &circuit)?;
+	crate::snapshot::check_snapshot(circuit_name, &circuit.main.circuit)?;
 
 	Ok(())
 }
@@ -791,10 +859,10 @@ fn run_bless_snapshot<E: ExampleCircuit>(matches: &ArgMatches, circuit_name: &st
 	// Build the circuit
 	let mut builder = CircuitBuilder::new();
 	let _example = E::build(params, &mut builder)?;
-	let circuit = builder.build();
+	let circuit = builder.build_m4();
 
 	// Bless snapshot
-	crate::snapshot::bless_snapshot(circuit_name, &circuit)?;
+	crate::snapshot::bless_snapshot(circuit_name, &circuit.main.circuit)?;
 
 	Ok(())
 }
@@ -803,13 +871,13 @@ fn run_save<E: ExampleCircuit>(matches: &ArgMatches) -> Result<()> {
 	// Extract optional output paths
 	let cs_path = matches.get_one::<String>("cs_path").cloned();
 	let pub_witness_path = matches.get_one::<String>("pub_witness_path").cloned();
-	let non_pub_data_path = matches.get_one::<String>("non_pub_data_path").cloned();
+	let witness_path = matches.get_one::<String>("witness_path").cloned();
 	let key_collection_path = matches.get_one::<String>("key_collection_path").cloned();
 
 	// If nothing to save, exit early
 	if cs_path.is_none()
 		&& pub_witness_path.is_none()
-		&& non_pub_data_path.is_none()
+		&& witness_path.is_none()
 		&& key_collection_path.is_none()
 	{
 		tracing::info!("No output paths provided; nothing to save");
@@ -823,20 +891,19 @@ fn run_save<E: ExampleCircuit>(matches: &ArgMatches) -> Result<()> {
 	// Build circuit
 	let mut builder = CircuitBuilder::new();
 	let example = E::build(params, &mut builder)?;
-	let circuit = builder.build();
+	let circuit = builder.build_m4();
 
 	// Generate witness
-	let mut filler = circuit.new_witness_filler();
-	example.populate_witness(instance, &mut filler)?;
-	circuit.populate_wire_witness(&mut filler)?;
-	let witness: ValueVec = filler.into_value_vec();
+	let witness =
+		circuit.try_generate_witness(|filler| example.populate_witness(instance, filler))?;
+	let cs = circuit.to_constraint_system();
 
 	save_artifacts(
-		circuit.constraint_system(),
+		&cs,
 		&witness,
 		cs_path.as_deref(),
 		pub_witness_path.as_deref(),
-		non_pub_data_path.as_deref(),
+		witness_path.as_deref(),
 		key_collection_path.as_deref(),
 	)
 }
@@ -867,19 +934,17 @@ fn run_verify<E: ExampleCircuit>(matches: &ArgMatches) -> Result<()> {
 	let build_scope = tracing::info_span!("Building circuit").entered();
 	let mut builder = CircuitBuilder::new();
 	let example = E::build(params, &mut builder)?;
-	let circuit = builder.build();
+	let circuit = builder.build_m4();
 	drop(build_scope);
 
 	// Set up verifier
-	let cs = circuit.constraint_system().clone();
+	let cs = circuit.to_constraint_system();
 
 	// Populate witness (needed to supply public inputs for verification)
-	let mut filler = circuit.new_witness_filler();
-	example.populate_witness(instance, &mut filler)?;
-	circuit.populate_wire_witness(&mut filler)?;
-	let witness = filler.into_value_vec();
+	let witness =
+		circuit.try_generate_witness(|filler| example.populate_witness(instance, filler))?;
 
-	verify_dispatch(cs, log_inv_rate as usize, hash_suite, zk, message, &witness, proof_bytes)?;
+	verify_dispatch(&cs, log_inv_rate as usize, hash_suite, zk, message, &witness, proof_bytes)?;
 
 	tracing::info!("Proof verified successfully.");
 	Ok(())

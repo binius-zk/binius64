@@ -1,11 +1,15 @@
 // Copyright 2025 Irreducible Inc.
+// Copyright 2026 The Binius Developers
 
-//! Proves a constraint system read from disk, writing the proof out as a file.
+//! Proves a composite M4 constraint system read from disk, writing the proof out as a file.
 
 use std::{fs, path::PathBuf};
 
 use anyhow::{Context, Result};
-use binius_core::constraint_system::{ConstraintSystem, Proof, ValuesData};
+use binius_core::constraint_system::{
+	Proof,
+	m4::{ConstraintSystemM4, WitnessM4},
+};
 use binius_examples::setup;
 use binius_hash::StdHashSuite;
 use binius_utils::serialization::{DeserializeBytes, SerializeBytes};
@@ -15,24 +19,20 @@ use binius_verifier::{
 };
 use clap::Parser;
 
-/// Prover CLI: generate a proof from a serialized constraint system and witnesses.
+/// Prover CLI: generate a proof from a serialized M4 constraint system and witness.
 #[derive(Debug, Parser)]
 #[command(
 	name = "prover",
-	about = "Generate and save a proof from CS and witnesses"
+	about = "Generate and save a proof from an M4 constraint system and witness"
 )]
 struct Args {
-	/// Path to the constraint system binary
+	/// Path to the M4 constraint system binary
 	#[arg(long = "cs-path")]
 	cs_path: PathBuf,
 
-	/// Path to the public inout values (ValuesData) binary
-	#[arg(long = "pub-witness-path")]
-	pub_witness_path: PathBuf,
-
-	/// Path to the non-public values (ValuesData) binary
-	#[arg(long = "non-pub-data-path")]
-	non_pub_data_path: PathBuf,
+	/// Path to the M4 witness binary
+	#[arg(long = "witness-path")]
+	witness_path: PathBuf,
 
 	/// Path to write the proof binary
 	#[arg(long = "proof-path")]
@@ -51,28 +51,17 @@ fn main() -> Result<()> {
 	let cs_bytes = fs::read(&args.cs_path).with_context(|| {
 		format!("Failed to read constraint system from {}", args.cs_path.display())
 	})?;
-	let cs = ConstraintSystem::deserialize(&mut cs_bytes.as_slice())
-		.context("Failed to deserialize ConstraintSystem")?;
+	let cs = ConstraintSystemM4::deserialize(cs_bytes.as_slice())
+		.context("Failed to deserialize ConstraintSystemM4")?;
 
-	// Read and deserialize the public inout values
-	let inout_bytes = fs::read(&args.pub_witness_path).with_context(|| {
-		format!("Failed to read public inout values from {}", args.pub_witness_path.display())
-	})?;
-	let inout = ValuesData::deserialize(&mut inout_bytes.as_slice())
-		.context("Failed to deserialize inout ValuesData")?;
-
-	// Read and deserialize non-public values
-	let non_pub_bytes = fs::read(&args.non_pub_data_path).with_context(|| {
-		format!("Failed to read non-public values from {}", args.non_pub_data_path.display())
-	})?;
-	let non_public = ValuesData::deserialize(&mut non_pub_bytes.as_slice())
-		.context("Failed to deserialize non-public ValuesData")?;
-
-	// Reconstruct the full ValueVec
-	let witness = cs.value_vec_from_data(&inout, &non_public);
+	// Read and deserialize M4 witness
+	let witness_bytes = fs::read(&args.witness_path)
+		.with_context(|| format!("Failed to read witness from {}", args.witness_path.display()))?;
+	let witness = WitnessM4::deserialize(witness_bytes.as_slice(), &cs)
+		.context("Failed to deserialize WitnessM4")?;
 
 	// Setup prover (verifier is not used here)
-	let (_verifier, prover) = setup::<StdHashSuite>(cs, args.log_inv_rate as usize, None)?;
+	let (_verifier, prover) = setup::<StdHashSuite>(&cs, args.log_inv_rate as usize, None)?;
 
 	// Prove
 	let mut prover_transcript = ProverTranscript::new(StdChallenger::default());

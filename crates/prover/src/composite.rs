@@ -188,6 +188,30 @@ where
 	/// The prover encodes the codeword with the multithreaded NTT, spread across the cores.
 	/// Reusing the verifier's compiler keeps both sides on one set of FRI parameters.
 	pub fn setup(verifier: &VerifierM4<H>) -> Self {
+		let key_collections = build_key_collections(verifier.iop_verifier());
+		Self::setup_with_key_collections(verifier, key_collections)
+	}
+
+	/// Builds the prover from a verifier and prebuilt shift key collections, skipping key
+	/// construction.
+	///
+	/// The prover encodes the codeword with the multithreaded NTT, spread across the cores.
+	/// Reusing the verifier's compiler keeps both sides on one set of FRI parameters.
+	///
+	/// # Preconditions
+	///
+	/// * `key_collections` contains one entry for the main chip (built over
+	///   [`InoutSegment::Public`]) followed by one entry per numbered chip in ID order (each built
+	///   over [`InoutSegment::Hidden`]), as produced by [`build_key_collections`]
+	/// * `key_collections.len() == 1 + verifier.iop_verifier().chips().len()`
+	///
+	/// # Panics
+	///
+	/// Panics if `key_collections.len() != 1 + verifier.iop_verifier().chips().len()`.
+	pub fn setup_with_key_collections(
+		verifier: &VerifierM4<H>,
+		key_collections: Vec<KeyCollection>,
+	) -> Self {
 		// Reuse the verifier's evaluation domain so both sides agree on the code: its compiler
 		// fixed that domain as the Gao-Mateer basis of this dimension.
 		let domain_context =
@@ -202,7 +226,7 @@ where
 			BaseFoldProverCompiler::from_verifier_compiler(verifier.iop_compiler(), ntt);
 
 		Self {
-			iop_prover: IOPProverM4::new(verifier.iop_verifier()),
+			iop_prover: IOPProverM4::with_key_collections(verifier.iop_verifier(), key_collections),
 			basefold_compiler,
 			pool: BufferPool::new(),
 			_hash_marker: PhantomData,
@@ -230,6 +254,16 @@ where
 	where
 		Challenger_: Challenger,
 	{
+		let main_cs = self.iop_prover.main().constraint_system();
+		// Span attributes report the main chip's counts.
+		let _prove_guard = tracing::info_span!(
+			"Prove",
+			n_hidden_words = main_cs.n_hidden_words(InoutSegment::Public),
+			n_bitand = main_cs.and_constraints.len(),
+			n_intmul = main_cs.imul_constraints.len(),
+		)
+		.entered();
+
 		// Working buffers for this proof are drawn from the prover's pool, recycling blocks freed
 		// by earlier proofs. The channel commits its Merkle trees out of the same pool.
 		let alloc = &self.pool;
@@ -332,6 +366,32 @@ mod tests {
 			.verify(witness.main.inout(), &mut transcript)
 			.expect("a faithful composite proof verifies");
 		transcript.finalize().expect("no trailing proof data");
+	}
+
+	#[test]
+	fn setup_with_serialized_key_collections_proves_and_verifies() {
+		use binius_utils::DeserializeBytes;
+
+		let (_, cs, witness) = fixture();
+		let verifier = VerifierM4::<StdHashSuite>::setup(&cs, LOG_INV_RATE).unwrap();
+
+		let key_collections = build_key_collections(verifier.iop_verifier());
+		assert_eq!(key_collections.len(), 1 + cs.chips.len());
+
+		let mut buf = Vec::new();
+		key_collections.serialize(&mut buf).unwrap();
+		let deserialized_keys = Vec::<KeyCollection>::deserialize(buf.as_slice()).unwrap();
+
+		let prover =
+			ProverM4::<P, StdHashSuite>::setup_with_key_collections(&verifier, deserialized_keys);
+		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
+		prover.prove(&witness, &mut prover_transcript).unwrap();
+
+		let mut verifier_transcript = prover_transcript.into_verifier();
+		verifier
+			.verify(witness.main.inout(), &mut verifier_transcript)
+			.expect("proof built from deserialized key collections verifies");
+		verifier_transcript.finalize().unwrap();
 	}
 
 	#[test]

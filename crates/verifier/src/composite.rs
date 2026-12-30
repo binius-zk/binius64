@@ -249,6 +249,16 @@ where
 	where
 		Challenger_: Challenger,
 	{
+		let main_cs = self.iop_verifier.main().constraint_system();
+		// Span attributes report the main chip's counts.
+		let _verify_scope = tracing::info_span!(
+			"Verify",
+			n_hidden_words = main_cs.n_hidden_words(InoutSegment::Public),
+			n_bitand = main_cs.and_constraints.len(),
+			n_intmul = main_cs.imul_constraints.len(),
+		)
+		.entered();
+
 		let mut channel = self
 			.iop_compiler
 			.create_channel_from_transcript::<H, Challenger_, _>(transcript);

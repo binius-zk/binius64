@@ -6,6 +6,7 @@ This directory contains binary reference files used for testing serialization fo
 
 - `constraint_system_v10.bin`: Reference binary serialization of a `ConstraintSystem` using serialization version 10.
 - `constraint_system_m4_v1.bin`: Reference binary serialization of a `ConstraintSystemM4` using serialization version 1.
+- `witness_m4_v1.bin`: Reference binary serialization of a `WitnessM4` using serialization version 1.
 - `values_data_v1.bin`: Reference binary serialization of a `ValuesData` using serialization version 1.
 - `proof_v1.bin`: Reference binary serialization of a `Proof` using serialization version 1.
 
@@ -41,6 +42,15 @@ Regenerate when either `ConstraintSystemM4::SERIALIZATION_VERSION` or `Constrain
    cargo test -p binius-core -- --ignored create_constraint_system_m4_reference_binary
    ```
 3. Rename the new file if the M4 version changed, and update test paths to reference it
+
+### For WitnessM4
+1. Increment `WitnessM4::SERIALIZATION_VERSION`
+2. Run the ignored test to regenerate the reference file:
+   ```bash
+   cargo test -p binius-core -- --ignored create_witness_m4_reference_binary
+   ```
+3. Rename the new file to include the new version number
+4. Update test paths to reference the new file
 
 ### For ValuesData
 1. Increment `ValuesData::SERIALIZATION_VERSION`
@@ -81,9 +91,16 @@ first — the sequence the reduction applies in order.
 2. **Main embedded constraint system**: a `ConstraintSystem` followed by its `Vec<ChipCall>` (each carrying `chip_id`, `first_instance`, and `Vec<Operand>`)
 3. **Chips**: `Vec<(EmbeddedConstraintSystem, usize)>`, each chip paired with its active-instance count
 
+### WitnessM4 Format
+1. **Version header** (4 bytes): `u32` serialization version
+2. **Main inout words**: `Vec<Word>` holding `main.inout()`
+3. **Main non-public words**: `Vec<Word>` holding `main.non_public()`
+4. **Chip table count** (4 bytes): `usize` number of chip tables
+5. **Chip tables**: For each chip table, `Vec<Word>` holding `table.as_words()` (wire-major hidden words across all `2^log_instances` rows)
+
 ### ValuesData Format
 1. **Version header** (4 bytes): `u32` serialization version
-2. **Data**: Vector of `Word` values holding a run of value-vector words — the inout values of one instance, or the whole non-public segment
+2. **Data**: Vector of `Word` values holding a standalone value-vector word segment (such as public inout values for a verifier)
 
 ### Proof Format
 1. **Version header** (4 bytes): `u32` serialization version
