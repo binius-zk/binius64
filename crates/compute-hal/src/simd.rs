@@ -22,7 +22,7 @@ use binius_math::{
 use binius_prover::fold_word::BitAxisFolder;
 use rayon::prelude::*;
 
-use crate::{Column, Compute, Lazy, PairKernel, scalar};
+use crate::{Column, Compute, Lazy, PairKernel, reference};
 
 /// Packed backend using rayon for parallelism.
 pub struct SimdCompute<P>(PhantomData<fn() -> P>);
@@ -68,7 +68,7 @@ where
 {
 	assert_eq!(cols.len(), kernel.n_in());
 	let log_lens: Vec<usize> = cols.iter().map(|c| c.log_len()).collect();
-	let log_n = scalar::round_log_len(&log_lens, false);
+	let log_n = reference::round_log_len(&log_lens, false);
 	if let Some(p) = eq_point {
 		assert_eq!(p.len() + 1, log_n, "eq_point must have n - 1 coordinates");
 	}
@@ -76,7 +76,7 @@ where
 		let scalars: Vec<Vec<P::Scalar>> =
 			cols.iter().map(|c| c.iter_scalars().collect()).collect();
 		let views: Vec<&[P::Scalar]> = scalars.iter().map(Vec::as_slice).collect();
-		return scalar::pair_map_reduce(&views, eq_point, kernel);
+		return reference::pair_map_reduce(&views, eq_point, kernel);
 	}
 	// Lengths in packed elements. Bind the halves once, outside the element loop.
 	let n = 1 << (log_n - P::LOG_WIDTH);
@@ -90,7 +90,7 @@ where
 			(0..(n / 2).div_ceil(CHUNK))
 				.into_par_iter()
 				.map(|k| {
-					scalar::reduce_pairs::<_, P, _>(
+					reference::reduce_pairs::<_, P, _>(
 						kernel,
 						k * CHUNK..((k + 1) * CHUNK).min(n / 2),
 						|c, i| (los[c][i], his[c][i]),
@@ -426,7 +426,7 @@ impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for SimdCompute<P> 
 						Column::Borrowed(s) => s.log_len(),
 					})
 					.collect();
-				let n = scalar::round_log_len(&log_lens, true);
+				let n = reference::round_log_len(&log_lens, true);
 				// Below packing width the columns are cache-resident: fold, then map.
 				if n > P::LOG_WIDTH {
 					return fold_pair_map_reduce_fused(cols, r, p, &kernel);

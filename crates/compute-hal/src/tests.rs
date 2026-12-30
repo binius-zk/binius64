@@ -17,7 +17,7 @@ use crate::{
 	Column, Composition, Compute, ExecStats, FakeDeviceCompute, PairKernel, ReferenceCompute,
 	SimdCompute,
 	mlecheck::{ComputeMleCheckProver, quadratic},
-	scalar,
+	reference,
 	sumcheck::{self, RoundKernel},
 };
 
@@ -101,7 +101,7 @@ fn check_fold_words<C: Compute<B128>>(c: &C) {
 		let words = random_words(&mut rng, n_words);
 		let dev = c.copy_words_from_host(&words);
 		let got = download(c, &c.exec(c.fold_words(c.as_word_slice(&dev), &weights)));
-		assert_eq!(got, scalar::fold_words(&words, &weights));
+		assert_eq!(got, reference::fold_words(&words, &weights));
 	}
 }
 
@@ -118,7 +118,7 @@ fn check_fold_highest_var<C: Compute<B128>>(c: &C) {
 	for (col, dev) in cols.into_iter().zip(&dev) {
 		let got = download(c, dev.owned());
 		let mut want = col;
-		scalar::fold_highest_var(&mut want, r);
+		reference::fold_highest_var(&mut want, r);
 		assert_eq!(got, want);
 	}
 }

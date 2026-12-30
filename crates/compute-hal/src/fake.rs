@@ -21,7 +21,7 @@ use binius_field::{
 };
 use binius_math::{inner_product::inner_product, multilinear::eq::eq_ind_partial_eval_scalars};
 
-use crate::{Column, Compute, Lazy, PairKernel, scalar};
+use crate::{Column, Compute, Lazy, PairKernel, reference};
 
 /// Host/device traffic and dispatch counters.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -136,12 +136,12 @@ const fn id(col: &Column<FakeVec, FakeSlice<'_>>) -> usize {
 fn fold_col<F: Field>(arena: &mut Arena<F>, col: &mut Column<FakeVec, FakeSlice<'_>>, r: F) {
 	match col {
 		Column::Owned(v) => {
-			scalar::fold_highest_var(&mut arena.fields[v.id], r);
+			reference::fold_highest_var(&mut arena.fields[v.id], r);
 			v.log_len -= 1;
 		}
 		Column::Borrowed(s) => {
 			let mut values = arena.fields[s.id].clone();
-			scalar::fold_highest_var(&mut values, r);
+			reference::fold_highest_var(&mut values, r);
 			*col = Column::Owned(push(arena, values));
 		}
 	}
@@ -248,7 +248,7 @@ impl<F: BinaryField> Compute<F> for FakeDeviceCompute<F> {
 		let weights = *weights;
 		Box::new(move || {
 			let mut arena = launch(&arena);
-			let out = scalar::fold_words(&arena.words[words.id], &weights);
+			let out = reference::fold_words(&arena.words[words.id], &weights);
 			push(&mut arena, out)
 		})
 	}
@@ -287,7 +287,7 @@ impl<F: BinaryField> Compute<F> for FakeDeviceCompute<F> {
 				.iter()
 				.map(|c| arena.fields[id(c)].len().ilog2() as usize)
 				.collect();
-			let log_n = scalar::round_log_len(&log_lens, r.is_some());
+			let log_n = reference::round_log_len(&log_lens, r.is_some());
 			if let Some(r) = r {
 				cols.iter_mut().for_each(|col| fold_col(&mut arena, col, r));
 			}

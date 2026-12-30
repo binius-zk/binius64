@@ -20,7 +20,6 @@
 mod fake;
 pub mod mlecheck;
 mod reference;
-mod scalar;
 mod simd;
 pub mod sumcheck;
 #[cfg(test)]
