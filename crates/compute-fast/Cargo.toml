@@ -30,5 +30,33 @@ sha2.workspace = true
 bench = false
 
 [[bench]]
+name = "tensor_expand"
+harness = false
+
+[[bench]]
+name = "inner_product"
+harness = false
+
+[[bench]]
+name = "evaluate_multilinear"
+harness = false
+
+[[bench]]
+name = "fold_words"
+harness = false
+
+[[bench]]
+name = "fold_highest_var"
+harness = false
+
+[[bench]]
+name = "fold_pair_map_reduce"
+harness = false
+
+[[bench]]
+name = "host_transfers"
+harness = false
+
+[[bench]]
 name = "mlecheck"
 harness = false

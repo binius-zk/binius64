@@ -25,3 +25,7 @@ implementation backed by `FieldBuffer<P>` and Rayon.
 cargo nextest run -p binius-compute-fast
 cargo bench -p binius-compute-fast
 ```
+
+Individual operation benchmarks: `tensor_expand`, `inner_product`, `evaluate_multilinear`,
+`fold_words`, `fold_highest_var`, `fold_pair_map_reduce`, `host_transfers`, and end-to-end
+`mlecheck`.
