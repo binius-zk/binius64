@@ -13,8 +13,7 @@ use binius_circuits::{
 };
 use binius_core::{
 	constraint_system::{
-		AndConstraint, BmulConstraint, ConstraintSystem, ImulConstraint, InoutSegment,
-		ValueSegment, ValueVec,
+		AndConstraint, BmulConstraint, ImulConstraint, InoutSegment, ValueSegment,
 		m4::{ConstraintSystemM4, WitnessM4},
 	},
 	word::Word,
@@ -22,25 +21,27 @@ use binius_core::{
 use binius_field::{Field, Ghash128b, Random, arch::OptimalPackedB128};
 use binius_frontend::{CircuitBuilder, CircuitM4, Options, Wire};
 use binius_hash::StdHashSuite;
-use binius_prover::{Prover, zk_config::ZKProver};
+use binius_prover::{ProverM4, zk_config::ZKProver};
 use binius_transcript::ProverTranscript;
 use binius_utils::{DeserializeBytes, SerializeBytes};
-use binius_verifier::{Verifier, config::StdChallenger, zk_config::ZKVerifier};
+use binius_verifier::{
+	Error as VerifierError, VerifierM4, config::StdChallenger, zk_config::ZKVerifier,
+};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
-fn prove_verify(cs: ConstraintSystem, witness: &ValueVec) {
+fn prove_verify(cs: &ConstraintSystemM4, witness: &WitnessM4) {
 	const LOG_INV_RATE: usize = 1;
 
-	let verifier = Verifier::<StdHashSuite>::setup(cs, LOG_INV_RATE).unwrap();
+	let verifier = VerifierM4::<StdHashSuite>::setup(cs, LOG_INV_RATE).unwrap();
 
-	let prover = Prover::<OptimalPackedB128, StdHashSuite>::setup(verifier.clone()).unwrap();
+	let prover = ProverM4::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
 
 	let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 	prover.prove(witness, &mut prover_transcript).unwrap();
 
 	let mut verifier_transcript = prover_transcript.into_verifier();
 	verifier
-		.verify(witness.inout(), &mut verifier_transcript)
+		.verify(witness.main.inout(), &mut verifier_transcript)
 		.unwrap();
 	verifier_transcript.finalize().unwrap();
 }
@@ -139,7 +140,7 @@ fn sha256_preimage_circuit() -> (ConstraintSystemM4, WitnessM4) {
 #[test]
 fn test_prove_verify_sha256_preimage() {
 	let (cs, witness) = sha256_preimage_circuit();
-	prove_verify(cs.main.cs, &witness.main);
+	prove_verify(&cs, &witness);
 }
 
 /// Builds a circuit that computes the 7th power of an input GHASH-field element `x` using four
@@ -190,7 +191,7 @@ fn binmul_seventh_power_circuit() -> (ConstraintSystemM4, WitnessM4) {
 fn test_prove_verify_binmul_seventh_power() {
 	let (cs, witness) = binmul_seventh_power_circuit();
 	assert!(cs.main.cs.n_bmul_constraints() > 0, "circuit should have BMUL constraints");
-	prove_verify(cs.main.cs.clone(), &witness.main);
+	prove_verify(&cs, &witness);
 	prove_verify_zk(&cs, &witness);
 }
 
@@ -297,7 +298,7 @@ fn test_prove_verify_non_power_of_two_constraint_counts() {
 			 of two for this test to exercise padding"
 		);
 	}
-	prove_verify(cs.main.cs.clone(), &witness.main);
+	prove_verify(&cs, &witness);
 	prove_verify_zk(&cs, &witness);
 }
 
@@ -311,29 +312,34 @@ fn test_prove_verify_non_power_of_two_constraint_counts() {
 #[test]
 fn test_padded_constraint_lists_produce_an_identical_proof() {
 	let (cs, witness) = non_power_of_two_constraint_circuit();
-	let cs = cs.main.cs;
 
 	let mut padded_cs = cs.clone();
 	padded_cs
+		.main
+		.cs
 		.and_constraints
-		.resize(cs.n_and_constraints().next_power_of_two(), AndConstraint::default());
+		.resize(cs.main.cs.n_and_constraints().next_power_of_two(), AndConstraint::default());
 	padded_cs
+		.main
+		.cs
 		.imul_constraints
-		.resize(cs.n_imul_constraints().next_power_of_two(), ImulConstraint::default());
+		.resize(cs.main.cs.n_imul_constraints().next_power_of_two(), ImulConstraint::default());
 	padded_cs
+		.main
+		.cs
 		.bmul_constraints
-		.resize(cs.n_bmul_constraints().next_power_of_two(), BmulConstraint::default());
+		.resize(cs.main.cs.n_bmul_constraints().next_power_of_two(), BmulConstraint::default());
 	padded_cs.validate().unwrap();
 
-	assert_eq!(prove_to_bytes(cs, &witness.main), prove_to_bytes(padded_cs, &witness.main));
+	assert_eq!(prove_to_bytes(&cs, &witness), prove_to_bytes(&padded_cs, &witness));
 }
 
 /// Proves `witness` against `cs` and returns the proof bytes.
-fn prove_to_bytes(cs: ConstraintSystem, witness: &ValueVec) -> Vec<u8> {
+fn prove_to_bytes(cs: &ConstraintSystemM4, witness: &WitnessM4) -> Vec<u8> {
 	const LOG_INV_RATE: usize = 1;
 
-	let verifier = Verifier::<StdHashSuite>::setup(cs, LOG_INV_RATE).unwrap();
-	let prover = Prover::<OptimalPackedB128, StdHashSuite>::setup(verifier).unwrap();
+	let verifier = VerifierM4::<StdHashSuite>::setup(cs, LOG_INV_RATE).unwrap();
+	let prover = ProverM4::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
 
 	let mut transcript = ProverTranscript::new(StdChallenger::default());
 	prover.prove(witness, &mut transcript).unwrap();
@@ -352,7 +358,7 @@ fn test_prove_verify_zero_imul_constraints() {
 		0,
 		"SHA-256 circuit should have no IMUL constraints"
 	);
-	prove_verify(cs.main.cs.clone(), &witness.main);
+	prove_verify(&cs, &witness);
 	prove_verify_zk(&cs, &witness);
 }
 
@@ -431,7 +437,7 @@ fn test_prove_verify_zero_constraints() {
 	let (cs, witness) = zero_constraint_circuit(3, 2, 3);
 	assert_eq!(cs.main.cs.log_zero_constraints(), Some(3));
 	assert_eq!(cs.main.cs.log_and_constraints(), Some(2));
-	prove_verify(cs.main.cs.clone(), &witness.main);
+	prove_verify(&cs, &witness);
 	prove_verify_zk(&cs, &witness);
 }
 
@@ -442,7 +448,7 @@ fn test_prove_verify_fewer_zero_than_and_constraints() {
 	let (cs, witness) = zero_constraint_circuit(1, 1, 5);
 	assert_eq!(cs.main.cs.log_zero_constraints(), Some(1));
 	assert_eq!(cs.main.cs.log_and_constraints(), Some(3));
-	prove_verify(cs.main.cs, &witness.main);
+	prove_verify(&cs, &witness);
 }
 
 /// Builds a circuit whose public segment is wider than its hidden one: `n_inout` input/output
@@ -509,7 +515,7 @@ fn test_prove_verify_public_wider_than_hidden() {
 		cs.main.cs.log_segment_words(InoutSegment::Public),
 		cs.main.cs.log_public_words(InoutSegment::Public)
 	);
-	prove_verify(cs.main.cs.clone(), &witness.main);
+	prove_verify(&cs, &witness);
 	prove_verify_zk(&cs, &witness);
 }
 
@@ -521,19 +527,18 @@ fn test_prove_verify_rejects_violated_zero_constraint() {
 	const LOG_INV_RATE: usize = 1;
 
 	let (cs, witness) = zero_constraint_circuit(3, 2, 3);
-	let cs = cs.main.cs;
-	let witness = witness.main;
+	let main_cs = &cs.main.cs;
 
 	// Corrupt a word that only the ZERO constraints read, so a ZERO constraint is the only thing
 	// standing between this witness and a valid proof.
-	let and_words = cs
+	let and_words = main_cs
 		.and_constraints
 		.iter()
 		.flat_map(|c| &c.0)
 		.flatten()
 		.map(|svi| svi.value_index)
 		.collect::<HashSet<_>>();
-	let victim = cs
+	let victim = main_cs
 		.zero_constraints
 		.iter()
 		.flat_map(|c| &c.0)
@@ -544,27 +549,34 @@ fn test_prove_verify_rejects_violated_zero_constraint() {
 		.find(|index| !and_words.contains(index) && index.segment() != ValueSegment::Constant)
 		.expect("some ZERO constraint reads a non-constant word no AND constraint does");
 
-	let mut words = witness.combined_witness().to_vec();
-	let victim_word = cs.word_offset(victim);
+	let mut words = witness.main.combined_witness().to_vec();
+	let victim_word = main_cs.word_offset(victim);
 	words[victim_word] = words[victim_word] ^ Word::ONE;
-	let corrupted = cs.value_vec_from_data(
-		&words[cs.n_const()..cs.n_public_values()],
-		&words[cs.n_public_values()..],
+	let corrupted = main_cs.value_vec_from_data(
+		&words[main_cs.n_const()..main_cs.n_public_values()],
+		&words[main_cs.n_public_values()..],
 	);
-	assert!(cs.verify(&corrupted).is_err());
+	let corrupted_witness = WitnessM4 {
+		main: corrupted,
+		tables: Vec::new(),
+	};
+	assert!(corrupted_witness.verify(&cs).is_err());
 
-	let verifier = Verifier::<StdHashSuite>::setup(cs, LOG_INV_RATE).unwrap();
-	let prover = Prover::<OptimalPackedB128, StdHashSuite>::setup(verifier.clone()).unwrap();
+	let verifier = VerifierM4::<StdHashSuite>::setup(&cs, LOG_INV_RATE).unwrap();
+	let prover = ProverM4::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
 
 	let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
-	prover.prove(&corrupted, &mut prover_transcript).unwrap();
+	prover
+		.prove(&corrupted_witness, &mut prover_transcript)
+		.unwrap();
 
 	let mut verifier_transcript = prover_transcript.into_verifier();
+	let err = verifier
+		.verify(corrupted_witness.main.inout(), &mut verifier_transcript)
+		.expect_err("a violated ZERO constraint must not verify");
 	assert!(
-		verifier
-			.verify(corrupted.public(), &mut verifier_transcript)
-			.is_err(),
-		"a violated ZERO constraint must not verify"
+		!matches!(err, VerifierError::IncorrectPublicInputLength { .. }),
+		"verification should fail on the violated constraint, not public input length: {err}"
 	);
 }
 
@@ -703,7 +715,7 @@ fn pad_for_public_words(num_signers: usize, n_public: usize) -> usize {
 fn test_zk_prove_verify_aggregate_public_segment_at_power_of_two() {
 	let (cs, witness) = xmss_aggregate_circuit(1, pad_for_public_words(1, 512));
 	assert_eq!(cs.main.cs.n_public_words(InoutSegment::Public), 512);
-	prove_verify(cs.main.cs.clone(), &witness.main);
+	prove_verify(&cs, &witness);
 	prove_verify_zk(&cs, &witness);
 }
 
@@ -717,6 +729,6 @@ fn test_zk_prove_verify_aggregate_public_segment_at_power_of_two() {
 fn test_zk_prove_verify_aggregate_public_segment_over_power_of_two() {
 	let (cs, witness) = xmss_aggregate_circuit(1, pad_for_public_words(1, 513));
 	assert_eq!(cs.main.cs.n_public_words(InoutSegment::Public), 513);
-	prove_verify(cs.main.cs.clone(), &witness.main);
+	prove_verify(&cs, &witness);
 	prove_verify_zk(&cs, &witness);
 }
