@@ -3,7 +3,7 @@
 mod mlecheck;
 
 use binius_core::word::Word;
-use binius_field::{Field, Ghash128b as B128, arch::OptimalPackedB128};
+use binius_field::{Field, Ghash128b as B128};
 use binius_ip::sumcheck::verify;
 use binius_math::{
 	FieldBuffer,
@@ -14,13 +14,11 @@ use binius_transcript::{ProverTranscript, fiat_shamir::HasherChallenger};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 use crate::{
-	BoundComposition, Column, Composition, Compute, ReferenceCompute, SimdCompute,
+	BoundComposition, Column, Composition, Compute, ReferenceCompute,
 	fake::{ExecStats, FakeDeviceCompute},
 	mlecheck::ComputeMleCheckProver,
 	reference, sumcheck,
 };
-
-type Simd = SimdCompute<OptimalPackedB128>;
 
 fn rng() -> StdRng {
 	StdRng::seed_from_u64(0)
@@ -233,28 +231,9 @@ fn ops_reference() {
 }
 
 #[test]
-fn ops_simd() {
-	run_ops(&Simd::new());
-}
-
-#[test]
-fn simd_log_width_boundary() {
-	let width = OptimalPackedB128::LOG_WIDTH;
-	check_fold_pair_map_reduce(&Simd::new(), 1..=width + 3);
-	// Past the chunk size, so the eq suffix is folded by the reduce tree.
-	check_fold_pair_map_reduce(&Simd::new(), 13..=15);
-}
-
-#[test]
 #[should_panic(expected = "log_len")]
 fn wrong_length_reference() {
 	wrong_length_column(&ReferenceCompute);
-}
-
-#[test]
-#[should_panic(expected = "log_len")]
-fn wrong_length_simd() {
-	wrong_length_column(&Simd::new());
 }
 
 #[test]
@@ -344,12 +323,6 @@ fn sumcheck_reference() {
 	gruen_mlecheck(&ReferenceCompute);
 }
 
-#[test]
-fn sumcheck_simd() {
-	bivariate_product(&Simd::new());
-	gruen_mlecheck(&Simd::new());
-}
-
 /// Asserts one exec per round with no hidden syncs: `first` launches in the first round exec,
 /// `rest` in the others, and `last_launches` (one `fold_highest_var` per column) in the final
 /// fold-and-read exec.
@@ -415,27 +388,22 @@ fn fake_device_empty_compositions_has_no_d2h_or_hidden_sync() {
 	assert_eq!(download(&device, &out), eq_ind_partial_eval_scalars(&[r]));
 }
 
-#[test]
-#[should_panic(expected = "out of bounds")]
-fn out_of_bounds_column_index_panics() {
-	let simd = Simd::new();
-	let mut cols = upload(&simd, &[&vec![B128::ONE; 1 << 5]]);
+fn out_of_bounds_column<C: Compute<B128>>(c: &C) {
+	let mut cols = upload(c, &[&vec![B128::ONE; 1 << 5]]);
 	let comps = [BoundComposition::bivariate_product([0, 1])];
-	simd.exec(simd.fold_pair_map_reduce(&mut cols, None, None, &comps));
+	c.exec(c.fold_pair_map_reduce(&mut cols, None, None, &comps));
 }
 
 #[test]
-#[should_panic(expected = "eq_point must have n - 1 coordinates")]
-fn wrong_eq_point_len_fused_simd_panics() {
-	let simd = Simd::new();
-	let mut cols = upload(&simd, &[&vec![B128::ONE; 1 << 6], &vec![B128::ONE; 1 << 6]]);
-	let comps = [BoundComposition::bivariate_product([0, 1])];
-	simd.exec(simd.fold_pair_map_reduce(
-		&mut cols,
-		Some(B128::ONE),
-		Some(&[B128::ZERO; 2]),
-		&comps,
-	));
+#[should_panic(expected = "out of bounds")]
+fn out_of_bounds_column_index_reference_panics() {
+	out_of_bounds_column(&ReferenceCompute);
+}
+
+#[test]
+#[should_panic(expected = "out of bounds")]
+fn out_of_bounds_column_index_fake_device_panics() {
+	out_of_bounds_column(&FakeDeviceCompute::<B128>::default());
 }
 
 #[test]

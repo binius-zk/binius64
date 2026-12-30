@@ -1,0 +1,34 @@
+[package]
+name = "binius-compute-fast"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+binius-alloc = { path = "../alloc" }
+binius-compute = { path = "../compute" }
+binius-core = { path = "../core" }
+binius-field = { path = "../field" }
+binius-math = { path = "../math" }
+binius-prover = { path = "../prover" }
+rayon.workspace = true
+
+[dev-dependencies]
+binius-ip = { path = "../ip" }
+binius-ip-prover = { path = "../ip-prover" }
+binius-math = { path = "../math", features = ["test-utils"] }
+binius-transcript = { path = "../transcript" }
+criterion.workspace = true
+either.workspace = true
+rand.workspace = true
+sha2.workspace = true
+
+[lib]
+bench = false
+
+[[bench]]
+name = "mlecheck"
+harness = false

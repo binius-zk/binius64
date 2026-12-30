@@ -3,9 +3,8 @@
 //! Gruen MLE-check of `a * b - c`: `SharedMleCheckProver` against `ComputeMleCheckProver`.
 
 use binius_alloc::BufferPool;
-use binius_compute::{
-	BoundComposition, Column, Compute, SimdCompute, mlecheck::ComputeMleCheckProver,
-};
+use binius_compute::{BoundComposition, Column, Compute, mlecheck::ComputeMleCheckProver};
+use binius_compute_fast::FastCompute;
 use binius_field::{FieldOps, PackedField, arch::OptimalPackedB128};
 use binius_ip_prover::sumcheck::{
 	self, mle_store::MleStore, quadratic_mle_evaluator::QuadraticMleEvaluator,
@@ -73,8 +72,8 @@ fn bench_mlecheck(criterion: &mut Criterion) {
 			);
 		});
 
-		let compute = SimdCompute::<P>::new();
-		group.bench_function(format!("compute_simd/n_vars={n_vars}"), |bench| {
+		let compute = FastCompute::<P>::new();
+		group.bench_function(format!("fast_compute/n_vars={n_vars}"), |bench| {
 			bench.iter_batched(
 				|| {
 					(

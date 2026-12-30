@@ -8,23 +8,16 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-binius-alloc = { path = "../alloc" }
 binius-core = { path = "../core" }
 binius-field = { path = "../field" }
 binius-ip = { path = "../ip" }
 binius-ip-prover = { path = "../ip-prover" }
 binius-math = { path = "../math" }
-binius-prover = { path = "../prover" }
 binius-transcript = { path = "../transcript" }
-rayon.workspace = true
 
 [dev-dependencies]
-criterion.workspace = true
-either.workspace = true
+binius-alloc = { path = "../alloc" }
 binius-math = { path = "../math", features = ["test-utils"] }
+either.workspace = true
 rand.workspace = true
 sha2.workspace = true
-
-[[bench]]
-name = "mlecheck"
-harness = false

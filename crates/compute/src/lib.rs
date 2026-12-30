@@ -19,11 +19,13 @@
 //! - [`Column`]: an owned or borrowed device-resident field buffer.
 //! - [`Composition`] / [`BoundComposition`]: the closed set of sumcheck compositions and their
 //!   column index mappings.
-//! - [`ReferenceCompute`], [`SimdCompute`]: scalar reference and SIMD/Rayon CPU backends.
+//! - [`ReferenceCompute`]: single-threaded scalar reference backend (and shared helpers in
+//!   [`mod@reference`]).
 //! - [`sumcheck::prove`], [`mlecheck::ComputeMleCheckProver`]: backend-generic prover drivers.
 //!
 //! # Related crates
 //!
+//! - `binius-compute-fast`: packed-field SIMD and Rayon CPU backend (`FastCompute`).
 //! - `binius-math`: multilinear helpers and packed field buffers.
 //! - `binius-ip` / `binius-ip-prover`: interactive polynomial protocol verifiers and CPU provers.
 
@@ -34,8 +36,7 @@
 #[allow(dead_code)]
 mod fake;
 pub mod mlecheck;
-mod reference;
-mod simd;
+pub mod reference;
 pub mod sumcheck;
 #[cfg(test)]
 mod tests;
@@ -43,7 +44,6 @@ mod tests;
 use binius_core::word::Word;
 use binius_field::{BinaryField, FieldOps};
 pub use reference::ReferenceCompute;
-pub use simd::SimdCompute;
 
 /// The fixed set of multivariate compositions used by Binius64 sumchecks.
 ///

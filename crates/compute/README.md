@@ -55,8 +55,8 @@ into `to_host` inside a single `exec`.
 `fold_pair_map_reduce` optionally folds all columns by the previous round's challenge `r` and
 evaluates a slice of `BoundComposition`s over every pair `(col[i], col[i + 2^(n-1)])` in a shared
 map pass, optionally weighted by `eq(eq_point, i)`. Whether the fold is physically fused into the
-map pass is up to the backend (for example, `SimdCompute` fuses the fold into eq-weighted chunks
-above packing width).
+map pass is up to the backend (for example, `FastCompute` in `binius-compute-fast` fuses the fold
+into eq-weighted chunks above packing width).
 
 Compositions are represented by a closed `Composition` enum paired with column indices in
 `BoundComposition { composition, cols }`:
@@ -75,12 +75,9 @@ which the host interpolates with `binius_ip_prover::sumcheck::round_evals::Round
 
 ## Backends & Drivers
 
-- `ReferenceCompute` (`src/reference.rs`): simple single-threaded scalar backend over `Vec<F>`.
-  Other backends also import its scalar helpers as a reference fallback.
-- `SimdCompute<P>` (`src/simd.rs`): multi-threaded packed-field backend over `FieldBuffer<P>`
-  and Rayon. For eq-weighted rounds above packing width it fuses the previous round's fold into
-  the chunked map pass, uses split-eq chunk reduction with `WideMul` accumulation, and dispatches
-  once per chunk into monomorphized loops per `Composition`.
+- `ReferenceCompute` (`src/reference.rs`): simple single-threaded scalar backend over `Vec<F>`,
+  with no direct Rayon dependency. Other backend crates import its scalar helpers from
+  `binius_compute::reference`.
 - Internal simulated device (`src/fake.rs`): crate-private arena backend kept to validate that
   the `Compute` API works cleanly with opaque device handles, single-exec rounds, and zero
   hidden syncs.
@@ -88,9 +85,11 @@ which the host interpolates with `binius_ip_prover::sumcheck::round_evals::Round
 - `mlecheck::ComputeMleCheckProver` (`src/mlecheck.rs`): implements `MleCheckProver<F>` over
   any `Compute<F>` backend, compatible with `binius-ip-prover` batching and decorators.
 
-## Testing & Benchmarking
+For the multi-threaded packed-field SIMD CPU backend (`FastCompute`) and operation benchmarks,
+see the companion `binius-compute-fast` crate (`crates/compute-fast`).
+
+## Testing
 
 ```bash
 cargo nextest run -p binius-compute
-cargo bench -p binius-compute --bench mlecheck
 ```

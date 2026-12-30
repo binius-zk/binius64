@@ -22,12 +22,11 @@ use either::Either;
 use rand::{SeedableRng, rngs::StdRng};
 
 use crate::{
-	BoundComposition, Column, Compute, ReferenceCompute, SimdCompute, fake::FakeDeviceCompute,
+	BoundComposition, Column, Compute, ReferenceCompute, fake::FakeDeviceCompute,
 	mlecheck::ComputeMleCheckProver,
 };
 
 type Transcript = ProverTranscript<HasherChallenger<sha2::Sha256>>;
-type Simd = SimdCompute<P>;
 /// Transcript bytes, final evals and challenges.
 type Out = (Vec<u8>, Vec<F>, Vec<F>);
 
@@ -194,11 +193,6 @@ fn single_reference() {
 }
 
 #[test]
-fn single_simd() {
-	check_single(&Simd::new());
-}
-
-#[test]
 fn single_fake_device() {
 	check_single(&FakeDeviceCompute::<F>::default());
 }
@@ -237,11 +231,6 @@ fn check_batched<C: Compute<F>>(c: &C) {
 #[test]
 fn batched_reference() {
 	check_batched(&ReferenceCompute);
-}
-
-#[test]
-fn batched_simd() {
-	check_batched(&Simd::new());
 }
 
 #[test]

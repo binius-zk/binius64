@@ -1,12 +1,30 @@
 // Copyright 2026 The Binius Developers
 
-//! The packed, multi-threaded backend over `FieldBuffer<P>`.
+//! Packed-field SIMD and Rayon CPU backend for [`binius_compute::Compute`].
 //!
-//! `fold_words` calls the prover's `BitAxisFolder`.
+//! # When to use this crate
+//!
+//! Use [`FastCompute`] as the high-throughput CPU implementation of [`binius_compute::Compute`]
+//! over any [`PackedField`] type (such as `OptimalPackedB128`).
+//!
+//! # Key types
+//!
+//! - [`FastCompute`]: multi-threaded packed-field backend over `FieldBuffer<P>` and Rayon.
+//!
+//! # Related crates
+//!
+//! - `binius-compute`: the `Compute` trait, `ReferenceCompute`, and prover drivers.
+//! - `binius-math`: packed field buffers and multilinear operations.
+
+#![warn(rustdoc::missing_crate_level_docs)]
+
+#[cfg(test)]
+mod tests;
 
 use std::{array, iter, marker::PhantomData};
 
 use binius_alloc::GlobalAllocator;
+use binius_compute::{BoundComposition, Column, Composition, Compute, Lazy, reference};
 use binius_core::word::Word;
 use binius_field::{BinaryField, Field, PackedField, WideMul};
 use binius_math::{
@@ -22,19 +40,17 @@ use binius_math::{
 use binius_prover::fold_word::BitAxisFolder;
 use rayon::prelude::*;
 
-use crate::{BoundComposition, Column, Composition, Compute, Lazy, reference};
+/// Multi-threaded packed-field SIMD backend using Rayon for parallelism.
+pub struct FastCompute<P>(PhantomData<fn() -> P>);
 
-/// Packed backend using rayon for parallelism.
-pub struct SimdCompute<P>(PhantomData<fn() -> P>);
-
-impl<P> SimdCompute<P> {
+impl<P> FastCompute<P> {
 	/// Creates the backend.
 	pub fn new() -> Self {
 		Self(PhantomData)
 	}
 }
 
-impl<P> Default for SimdCompute<P> {
+impl<P> Default for FastCompute<P> {
 	fn default() -> Self {
 		Self::new()
 	}
@@ -485,7 +501,7 @@ fn fold_pair_map_reduce_fused<P: PackedField<Scalar: BinaryField>>(
 	unflatten_evals(compositions, &flat)
 }
 
-impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for SimdCompute<P> {
+impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for FastCompute<P> {
 	type FieldVec = FieldBuffer<P>;
 	type FieldSlice<'a> = FieldSlice<'a, P>;
 	type WordVec = Vec<Word>;
