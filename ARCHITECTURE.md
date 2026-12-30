@@ -8,25 +8,43 @@ This repository implements two separate proof systems that share common dependen
 
 | System | Crates | Zero-Knowledge | Constraint Type |
 |--------|--------|----------------|-----------------|
-| Binius64 | binius-prover, binius-verifier | No | AND/MUL on 64-bit words |
+| Binius64 | binius-prover, binius-verifier | Optional (via Spartan ZK wrapper) | AND, IMUL, BMUL, ZERO on 64-bit words |
 | Iron Spartan | binius-spartan-prover, binius-spartan-verifier | Yes | Multiplication over GF(2^128) |
 
 ### Binius64
 
-Binius64 proves satisfiability of constraint systems over 64-bit words. The witness is an array of 64-bit words, and constraints reference these words using *shifted value indices*—tuples combining a word index, a shift operation (logical left, logical right, or arithmetic right), and a shift amount.
+Binius64 proves satisfiability of constraint systems over 64-bit words. Each constraint system's witness is an array of 64-bit words, and constraints reference these words using *shifted value indices*—tuples combining a word index, a shift operation (logical left, logical right, arithmetic right, or rotate right, on the full word or on its 32-bit halves), and a shift amount:
 
-**AND constraints** assert bitwise AND relations:
-```
-(w[i] << s₁ ⊕ w[j] >> s₂ ⊕ ...) & (w[k] ⊕ ...) = (w[m] ~>> s₃ ⊕ ...)
-```
+- **AND constraints** assert bitwise AND relations:
+  ```
+  (w[i] << s₁ ⊕ w[j] >> s₂ ⊕ ...) & (w[k] ⊕ ...) = (w[m] ~>> s₃ ⊕ ...)
+  ```
+- **IMUL constraints** assert unsigned 64-bit integer multiplication:
+  ```
+  p * q = 2^64 * hi + lo
+  ```
+- **BMUL constraints** assert 128-bit binary-field (GHASH) multiplication over word pairs:
+  ```
+  (a_hi || a_lo) * (b_hi || b_lo) = (c_hi || c_lo)
+  ```
+- **ZERO constraints** assert linear XOR relations equal to zero:
+  ```
+  w[i] << s₁ ⊕ w[j] >> s₂ ⊕ ... = 0
+  ```
 
-**MUL constraints** assert 64-bit unsigned integer multiplication:
-```
-p * q = 2^64 * hi + lo
-```
-where `p`, `q`, `hi`, and `lo` are each XOR-sums of shifted witness values.
+where each operand is an XOR-sum of shifted witness values. This design achieves a 64-fold reduction in constraint complexity compared to bit-level approaches: XOR provides free linear combinations, while AND, IMUL, and BMUL provide the non-linear operations.
 
-This design achieves a 64-fold reduction in constraint complexity compared to bit-level approaches. XOR provides free linear combinations, while AND and MUL are the non-linear operations.
+#### Composite Protocol
+
+The Binius64 prover (`binius_prover::Prover` / `IOPProver`) and verifier (`binius_verifier::Verifier` / `IOPVerifier`) operate on a composite constraint system (`ConstraintSystemM4`) composed of two kinds of sub-systems:
+
+- **Main chip**: a single-instance circuit verified by `MainIOPVerifier` and proved by `MainIOPProver`. Its inout words form the public statement (placed in the public segment alongside constants and never committed).
+- **Numbered chips**: zero or more reusable circuits, each proven data-parallel over a power-of-two batch of instances by `ChipIOPVerifier` and `ChipIOPProver` (`ChipVerifier` and `ChipProver` also expose a standalone batched single-chip entry point for benchmarks and tests). Each chip's inout words are committed alongside its private words; only its constants stay in the public segment.
+
+All sub-proofs run sequentially (main chip first, then numbered chips in ID order) on a single BaseFold channel and a single Fiat-Shamir transcript, sharing one combined FRI opening.
+
+- **Transparent vs. zero-knowledge**: `Verifier` and `Prover` produce transparent proofs. Wrapping `IOPVerifier` and `IOPProver` with `zk_config::ZKVerifier` and `zk_config::ZKProver` adds an Iron Spartan zero-knowledge wrapper over the inner Binius64 verification on the same BaseFold channel.
+- **Unconstrained chip calls**: chip-call consistency is not yet constrained in the proof—a composite proof establishes that the main chip's constraints hold on the public statement and that each chip's constraints hold on its own committed instances, not that those instances match the arguments passed by chip calls.
 
 For the detailed protocol specification, see the [Blueprint](https://www.binius.xyz/blueprint) documentation.
 
@@ -48,9 +66,10 @@ The use of binary field arithmetic and XOR-based linear combinations makes this 
 |-------|---------|
 | binius-field | Binary field arithmetic with architecture-specific optimizations |
 | binius-math | Mathematical primitives (multilinear polynomials, FFT, Reed-Solomon) |
-| binius-hash | Hash functions (SHA-256) and compression functions |
+| binius-hash | Sequential hash (SHA-256, BLAKE3) and compression functions for verifiers |
 | binius-transcript | Fiat-Shamir transcript handling for non-interactive proofs |
 | binius-utils | Common utilities (serialization, bitwise operations, arrays) |
+| binius-alloc | Buffer pooling and allocator abstractions for working memory |
 
 ### Frontend Crates
 
@@ -67,17 +86,24 @@ The use of binary field arithmetic and XOR-based linear combinations makes this 
 |-------|---------|
 | binius-ip | Interactive polynomial protocol structures (sumcheck, prodcheck) |
 | binius-iop | Interactive oracle protocol structures (BaseFold, FRI, Merkle trees) |
-| binius-verifier | High-level Binius64 proof verification API |
+| binius-verifier | Composite Binius64 proof verification (`Verifier`, `IOPVerifier`, `ZKVerifier`) |
 | binius-spartan-verifier | Iron Spartan proof verification |
 
 ### Prover Crates
 
 | Crate | Purpose |
 |-------|---------|
+| binius-hash-prover | Batched/parallel hash functions and Merkle tree construction for provers |
 | binius-ip-prover | IP prover implementations |
 | binius-iop-prover | IOP prover implementations |
-| binius-prover | High-level Binius64 proof generation API |
+| binius-prover | Composite Binius64 proof generation (`Prover`, `IOPProver`, `ZKProver`) |
 | binius-spartan-prover | Iron Spartan proof generation |
+
+### Recursion
+
+| Crate | Purpose |
+|-------|---------|
+| binius-recursion | Recursive Binius64 verifier circuit construction and witness filling |
 
 ### Examples and Benchmarks
 
