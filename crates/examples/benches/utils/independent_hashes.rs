@@ -153,12 +153,12 @@ fn bench_witness_generation_and_proving<B>(
 	// end-to-end unit of work for cross-prover comparisons.
 	group.bench_function(BenchmarkId::from_parameter(ctx.bench_name), |b| {
 		b.iter(|| {
-			let mut filler = ctx.circuit.new_witness_filler();
-			ctx.example
-				.populate_witness(ctx.instance.clone(), &mut filler)
+			let witness = ctx
+				.circuit
+				.try_generate_witness(|filler| {
+					ctx.example.populate_witness(ctx.instance.clone(), filler)
+				})
 				.unwrap();
-			ctx.circuit.populate_wire_witness(&mut filler).unwrap();
-			let witness = filler.into_value_vec();
 			let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 			ctx.prover.prove(&witness, &mut prover_transcript).unwrap();
 			prover_transcript

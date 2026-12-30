@@ -1,12 +1,13 @@
 // Copyright 2025 Irreducible Inc.
+// Copyright 2026 The Binius Developers
 //! Common benchmark runner for constraint system benchmarks
 
 use std::error::Error;
 
 use binius_examples::{ExampleCircuit, setup};
-use binius_frontend::{Circuit, CircuitBuilder};
+use binius_frontend::{CircuitBuilder, CircuitM4};
 use binius_hash::StdHashSuite;
-use binius_prover::{OptimalPackedB128, Prover};
+use binius_prover::{OptimalPackedB128, ProverM4};
 use binius_utils::platform_diagnostics::PlatformDiagnostics;
 use binius_verifier::{
 	config::StdChallenger,
@@ -63,10 +64,10 @@ pub struct ConstraintSystemBenchmarkContext<'a, B: ExampleBenchmark> {
 	pub group_prefix: &'a str,
 	pub bench_name: &'a str,
 	pub benchmark: &'a B,
-	pub circuit: &'a Circuit,
+	pub circuit: &'a CircuitM4,
 	pub example: &'a B::Example,
 	pub instance: &'a B::Instance,
-	pub prover: &'a Prover<OptimalPackedB128, StdHashSuite>,
+	pub prover: &'a ProverM4<OptimalPackedB128, StdHashSuite>,
 }
 
 // Every field is a shared reference, so the context is a cheap by-value view for any `B`.
@@ -119,18 +120,15 @@ pub fn run_cs_benchmark_with_extra_groups<B, F>(
 
 	let mut builder = CircuitBuilder::new();
 	let example = B::build_example_circuit(params, &mut builder).unwrap();
-	let circuit = builder.build();
-	let cs = circuit.constraint_system().clone();
-	let (verifier, prover) = setup::<StdHashSuite>(cs, benchmark.log_inv_rate(), None).unwrap();
+	let circuit = builder.build_m4();
+	let cs = circuit.to_constraint_system();
+	let (verifier, prover) = setup::<StdHashSuite>(&cs, benchmark.log_inv_rate(), None).unwrap();
 
 	// Track memory for witness generation
 	peak_alloc.reset_peak_memory();
-	let mut filler = circuit.new_witness_filler();
-	example
-		.populate_witness(instance.clone(), &mut filler)
+	let witness = circuit
+		.try_generate_witness(|filler| example.populate_witness(instance.clone(), filler))
 		.unwrap();
-	circuit.populate_wire_witness(&mut filler).unwrap();
-	let witness = filler.into_value_vec();
 	let witness_peak_bytes = peak_alloc.get_peak_memory();
 
 	// Track memory for proof generation
@@ -145,7 +143,7 @@ pub fn run_cs_benchmark_with_extra_groups<B, F>(
 	let mut verifier_transcript_mem =
 		VerifierTranscript::new(StdChallenger::default(), proof_bytes.clone());
 	verifier
-		.verify(witness.inout(), &mut verifier_transcript_mem)
+		.verify(witness.main.inout(), &mut verifier_transcript_mem)
 		.unwrap();
 	verifier_transcript_mem.finalize().unwrap();
 	let verify_peak_bytes = peak_alloc.get_peak_memory();
@@ -162,12 +160,11 @@ pub fn run_cs_benchmark_with_extra_groups<B, F>(
 
 		group.bench_function(BenchmarkId::from_parameter(&bench_name), |b| {
 			b.iter(|| {
-				let mut filler = circuit.new_witness_filler();
-				example
-					.populate_witness(instance.clone(), &mut filler)
-					.unwrap();
-				circuit.populate_wire_witness(&mut filler).unwrap();
-				filler.into_value_vec()
+				circuit
+					.try_generate_witness(|filler| {
+						example.populate_witness(instance.clone(), filler)
+					})
+					.unwrap()
 			});
 		});
 
@@ -219,7 +216,7 @@ pub fn run_cs_benchmark_with_extra_groups<B, F>(
 				let mut verifier_transcript =
 					VerifierTranscript::new(StdChallenger::default(), proof_bytes.clone());
 				verifier
-					.verify(witness.inout(), &mut verifier_transcript)
+					.verify(witness.main.inout(), &mut verifier_transcript)
 					.unwrap();
 				verifier_transcript.finalize().unwrap();
 			});

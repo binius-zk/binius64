@@ -1,28 +1,28 @@
 // Copyright 2025 Irreducible Inc.
+// Copyright 2026 The Binius Developers
 
-//! Verifies a proof read from disk against the constraint system it was produced for.
+//! Verifies a proof read from disk against the M4 constraint system it was produced for.
 
 use std::{fs, path::PathBuf};
 
 use anyhow::{Context, Result, bail};
-use binius_core::constraint_system::{ConstraintSystem, Proof, ValuesData};
+use binius_core::constraint_system::{Proof, ValuesData, m4::ConstraintSystemM4};
 use binius_examples::StdVerifier;
 use binius_utils::serialization::DeserializeBytes;
 use binius_verifier::{
-	Verifier,
 	config::{ChallengerWithName, StdChallenger},
 	transcript::VerifierTranscript,
 };
 use clap::Parser;
 
-/// Verifier CLI: load CS, public inout values and proof, then verify.
+/// Verifier CLI: load M4 constraint system, public inout values, and proof, then verify.
 #[derive(Debug, Parser)]
 #[command(
 	name = "verifier",
-	about = "Verify a proof from a constraint system, public inout values, and proof binary"
+	about = "Verify a proof from an M4 constraint system, public inout values, and proof binary"
 )]
 struct Args {
-	/// Path to the constraint system binary
+	/// Path to the M4 constraint system binary
 	#[arg(long = "cs-path")]
 	cs_path: PathBuf,
 
@@ -47,22 +47,30 @@ fn main() -> Result<()> {
 	let cs_bytes = fs::read(&args.cs_path).with_context(|| {
 		format!("Failed to read constraint system from {}", args.cs_path.display())
 	})?;
-	let cs = ConstraintSystem::deserialize(&mut cs_bytes.as_slice())
-		.context("Failed to deserialize ConstraintSystem")?;
+	let cs = ConstraintSystemM4::deserialize(cs_bytes.as_slice())
+		.context("Failed to deserialize ConstraintSystemM4")?;
 
 	// The constants come from the constraint system, not from this file.
-	// So the inout values are all the verifier reads here.
+	// So main's inout values are all the verifier reads here.
 	let inout_bytes = fs::read(&args.pub_witness_path).with_context(|| {
 		format!("Failed to read public inout values from {}", args.pub_witness_path.display())
 	})?;
-	let inout = ValuesData::deserialize(&mut inout_bytes.as_slice())
+	let mut inout_slice = inout_bytes.as_slice();
+	let inout = ValuesData::deserialize(&mut inout_slice)
 		.context("Failed to deserialize inout ValuesData")?;
+	if !inout_slice.is_empty() {
+		bail!(
+			"Unexpected trailing data ({} bytes) in '{}': expected a ValuesData file",
+			inout_slice.len(),
+			args.pub_witness_path.display()
+		);
+	}
 
 	// Read and deserialize proof
 	let proof_bytes = fs::read(&args.proof_path)
 		.with_context(|| format!("Failed to read proof from {}", args.proof_path.display()))?;
 	let proof =
-		Proof::deserialize(&mut proof_bytes.as_slice()).context("Failed to deserialize Proof")?;
+		Proof::deserialize(proof_bytes.as_slice()).context("Failed to deserialize Proof")?;
 
 	// Validate challenger type matches our verifier configuration
 	let expected_challenger = StdChallenger::NAME;
@@ -75,8 +83,8 @@ fn main() -> Result<()> {
 	}
 
 	// Set up the verifier
-	let verifier: StdVerifier =
-		Verifier::setup(cs, args.log_inv_rate as usize).context("Failed to setup verifier")?;
+	let verifier =
+		StdVerifier::setup(&cs, args.log_inv_rate as usize).context("Failed to setup verifier")?;
 
 	// Create a verifier transcript from the serialized proof data
 	let (data, _) = proof.into_owned();

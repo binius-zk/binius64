@@ -12,17 +12,14 @@ pub mod cli;
 pub mod snapshot;
 
 use anyhow::Result;
-use binius_core::constraint_system::{
-	ConstraintSystem, ValueVec,
-	m4::{ConstraintSystemM4, EmbeddedConstraintSystem, WitnessM4},
-};
+use binius_core::constraint_system::m4::{ConstraintSystemM4, WitnessM4};
 use binius_frontend::{CircuitBuilder, WitnessFiller};
 use binius_hash::sha256::Sha256HashSuite;
 use binius_hash_prover::ParallelHashSuite;
-use binius_prover::{KeyCollection, OptimalPackedB128, Prover, zk_config::ZKProver};
+use binius_prover::{KeyCollection, OptimalPackedB128, ProverM4, zk_config::ZKProver};
 use binius_utils::{DeserializeBytes, SerializeBytes};
 use binius_verifier::{
-	Verifier,
+	VerifierM4,
 	config::StdChallenger,
 	transcript::{ProverTranscript, VerifierTranscript},
 	zk_config::ZKVerifier,
@@ -75,89 +72,88 @@ pub enum HashSuiteType {
 }
 
 /// Standard verifier using SHA256 compression
-pub type StdVerifier = Verifier<Sha256HashSuite>;
+pub type StdVerifier = VerifierM4<Sha256HashSuite>;
 /// Standard prover using SHA256 compression
-pub type StdProver = Prover<OptimalPackedB128, Sha256HashSuite>;
+pub type StdProver = ProverM4<OptimalPackedB128, Sha256HashSuite>;
 /// Standard ZK verifier using SHA256 compression
 pub type StdZKVerifier = ZKVerifier<Sha256HashSuite>;
 /// Standard ZK prover using SHA256 compression
 pub type StdZKProver = ZKProver<OptimalPackedB128, Sha256HashSuite>;
 
-/// Set up a non-ZK prover and verifier for the given constraint system using `H` as the
+/// Set up a non-ZK prover and verifier for the given composite constraint system using `H` as the
 /// Merkle hash suite.
 ///
-/// Providing `key_collection` skips the expensive key-collection building phase during prover
-/// setup.
+/// Providing `key_collections` (one for main followed by one per chip in ID order) skips the
+/// expensive key-collection building phase during prover setup.
 pub fn setup<H>(
-	cs: ConstraintSystem,
+	cs: &ConstraintSystemM4,
 	log_inv_rate: usize,
-	key_collection: Option<KeyCollection>,
-) -> Result<(Verifier<H>, Prover<OptimalPackedB128, H>)>
+	key_collections: Option<Vec<KeyCollection>>,
+) -> Result<(VerifierM4<H>, ProverM4<OptimalPackedB128, H>)>
 where
-	H: ParallelHashSuite + Clone,
+	H: ParallelHashSuite,
 	Output<H::LeafHash>: SerializeBytes + DeserializeBytes,
 {
 	let _setup_guard = tracing::info_span!("Setup", log_inv_rate).entered();
-	let verifier = Verifier::<H>::setup(cs, log_inv_rate)?;
-	let prover = if let Some(key_collection) = key_collection {
-		Prover::setup_with_key_collection(verifier.clone(), key_collection)?
+	let verifier = VerifierM4::<H>::setup(cs, log_inv_rate)?;
+	let prover = if let Some(key_collections) = key_collections {
+		let expected = 1 + verifier.iop_verifier().chips().len();
+		anyhow::ensure!(
+			key_collections.len() == expected,
+			"expected {expected} key collections (main + {} chips), got {}",
+			verifier.iop_verifier().chips().len(),
+			key_collections.len()
+		);
+		ProverM4::setup_with_key_collections(&verifier, key_collections)
 	} else {
-		Prover::setup(verifier.clone())?
+		ProverM4::setup(&verifier)
 	};
 	Ok((verifier, prover))
 }
 
-/// Wraps a single constraint system as a chip-less composite system.
-const fn main_only_cs(cs: ConstraintSystem) -> ConstraintSystemM4 {
-	ConstraintSystemM4 {
-		main: EmbeddedConstraintSystem {
-			cs,
-			chip_calls: Vec::new(),
-		},
-		chips: Vec::new(),
-	}
-}
-
-/// Set up a ZK prover and verifier for the given constraint system using `H` as the Merkle
-/// hash suite.
+/// Set up a ZK prover and verifier for the given composite constraint system using `H` as the
+/// Merkle hash suite.
 pub fn setup_zk<H>(
-	cs: ConstraintSystem,
+	cs: &ConstraintSystemM4,
 	log_inv_rate: usize,
 ) -> Result<(ZKVerifier<H>, ZKProver<OptimalPackedB128, H>)>
 where
-	H: ParallelHashSuite + Clone,
+	H: ParallelHashSuite,
 	Output<H::LeafHash>: SerializeBytes + DeserializeBytes,
 {
 	let _setup_guard = tracing::info_span!("ZK setup", log_inv_rate).entered();
-	let verifier = ZKVerifier::<H>::setup(&main_only_cs(cs), log_inv_rate)?;
+	let verifier = ZKVerifier::<H>::setup(cs, log_inv_rate)?;
 	let prover = ZKProver::setup(&verifier)?;
 	Ok((verifier, prover))
 }
 
-/// Set up only the verifier (no prover) for the given constraint system using `H` as the Merkle
-/// hash suite. Cheaper than `setup` when proving is not needed.
-pub fn setup_verifier<H>(cs: ConstraintSystem, log_inv_rate: usize) -> Result<Verifier<H>>
+/// Set up only the verifier (no prover) for the given composite constraint system using `H` as the
+/// Merkle hash suite. Cheaper than `setup` when proving is not needed.
+pub fn setup_verifier<H>(cs: &ConstraintSystemM4, log_inv_rate: usize) -> Result<VerifierM4<H>>
 where
-	H: ParallelHashSuite + Clone,
+	H: ParallelHashSuite,
 	Output<H::LeafHash>: SerializeBytes + DeserializeBytes,
 {
 	let _setup_guard = tracing::info_span!("Setup", log_inv_rate).entered();
-	Ok(Verifier::<H>::setup(cs, log_inv_rate)?)
+	Ok(VerifierM4::<H>::setup(cs, log_inv_rate)?)
 }
 
-/// Set up only the ZK verifier (no prover) for the given constraint system using `H` as the
-/// Merkle hash suite. Cheaper than `setup_zk` when proving is not needed.
-pub fn setup_zk_verifier<H>(cs: ConstraintSystem, log_inv_rate: usize) -> Result<ZKVerifier<H>>
+/// Set up only the ZK verifier (no prover) for the given composite constraint system using `H` as
+/// the Merkle hash suite. Cheaper than `setup_zk` when proving is not needed.
+pub fn setup_zk_verifier<H>(cs: &ConstraintSystemM4, log_inv_rate: usize) -> Result<ZKVerifier<H>>
 where
-	H: ParallelHashSuite + Clone,
+	H: ParallelHashSuite,
 	Output<H::LeafHash>: SerializeBytes + DeserializeBytes,
 {
 	let _setup_guard = tracing::info_span!("ZK setup", log_inv_rate).entered();
-	Ok(ZKVerifier::<H>::setup(&main_only_cs(cs), log_inv_rate)?)
+	Ok(ZKVerifier::<H>::setup(cs, log_inv_rate)?)
 }
 
 /// Run the prover and return the raw proof transcript bytes.
-pub fn create_proof<H>(prover: &Prover<OptimalPackedB128, H>, witness: &ValueVec) -> Result<Vec<u8>>
+pub fn create_proof<H>(
+	prover: &ProverM4<OptimalPackedB128, H>,
+	witness: &WitnessM4,
+) -> Result<Vec<u8>>
 where
 	H: ParallelHashSuite,
 	Output<H::LeafHash>: SerializeBytes + DeserializeBytes,
@@ -171,32 +167,28 @@ where
 /// Run the ZK prover and return the raw proof transcript bytes.
 pub fn create_proof_zk<H>(
 	prover: &ZKProver<OptimalPackedB128, H>,
-	witness: &ValueVec,
+	witness: &WitnessM4,
 	message: Option<&[u8]>,
 ) -> Result<Vec<u8>>
 where
 	H: ParallelHashSuite,
 	Output<H::LeafHash>: SerializeBytes + DeserializeBytes,
 {
-	let witness = WitnessM4 {
-		main: witness.clone(),
-		tables: Vec::new(),
-	};
 	let challenger = StdChallenger::default();
 	let _scope = tracing::info_span!("Prove").entered();
 	let mut prover_transcript = ProverTranscript::new(challenger);
 	let mut rng = rand::rng();
 	match message {
-		Some(message) => prover.prove_sig(&witness, message, &mut rng, &mut prover_transcript)?,
-		None => prover.prove(&witness, &mut rng, &mut prover_transcript)?,
+		Some(message) => prover.prove_sig(witness, message, &mut rng, &mut prover_transcript)?,
+		None => prover.prove(witness, &mut rng, &mut prover_transcript)?,
 	}
 	Ok(prover_transcript.finalize())
 }
 
 /// Verify a proof given its raw transcript bytes.
 pub fn check_proof<H>(
-	verifier: &Verifier<H>,
-	witness: &ValueVec,
+	verifier: &VerifierM4<H>,
+	witness: &WitnessM4,
 	proof_bytes: Vec<u8>,
 ) -> Result<()>
 where
@@ -205,7 +197,7 @@ where
 {
 	let challenger = StdChallenger::default();
 	let mut verifier_transcript = VerifierTranscript::new(challenger, proof_bytes);
-	verifier.verify(witness.inout(), &mut verifier_transcript)?;
+	verifier.verify(witness.main.inout(), &mut verifier_transcript)?;
 	verifier_transcript.finalize()?;
 	Ok(())
 }
@@ -213,7 +205,7 @@ where
 /// Verify a ZK proof given its raw transcript bytes.
 pub fn check_proof_zk<H>(
 	verifier: &ZKVerifier<H>,
-	witness: &ValueVec,
+	witness: &WitnessM4,
 	proof_bytes: Vec<u8>,
 	message: Option<&[u8]>,
 ) -> Result<()>
@@ -225,17 +217,19 @@ where
 	let _scope = tracing::info_span!("Verify").entered();
 	let mut verifier_transcript = VerifierTranscript::new(challenger, proof_bytes);
 	match message {
-		Some(message) => verifier.verify_sig(witness.inout(), message, &mut verifier_transcript)?,
-		None => verifier.verify(witness.inout(), &mut verifier_transcript)?,
+		Some(message) => {
+			verifier.verify_sig(witness.main.inout(), message, &mut verifier_transcript)?;
+		}
+		None => verifier.verify(witness.main.inout(), &mut verifier_transcript)?,
 	}
 	verifier_transcript.finalize()?;
 	Ok(())
 }
 
 pub fn prove_verify<H>(
-	verifier: &Verifier<H>,
-	prover: &Prover<OptimalPackedB128, H>,
-	witness: &ValueVec,
+	verifier: &VerifierM4<H>,
+	prover: &ProverM4<OptimalPackedB128, H>,
+	witness: &WitnessM4,
 ) -> Result<()>
 where
 	H: ParallelHashSuite,
@@ -250,7 +244,7 @@ where
 pub fn prove_verify_zk<H>(
 	verifier: &ZKVerifier<H>,
 	prover: &ZKProver<OptimalPackedB128, H>,
-	witness: &ValueVec,
+	witness: &WitnessM4,
 	message: Option<&[u8]>,
 ) -> Result<()>
 where
