@@ -663,7 +663,8 @@ mod tests {
 		cols: &'a [FieldBuffer<P>; 4],
 		eval_point: &[F],
 		claims: [F; 2],
-	) -> SharedMleCheckProver<'a, GlobalAllocator, F, P, Box<dyn MleCheckRoundEvaluator<F, P>>> {
+	) -> SharedMleCheckProver<'a, GlobalAllocator, F, P, Box<dyn MleCheckRoundEvaluator<F, P>>>
+	{
 		let mut store = MleStore::new(eval_point.len(), alloc);
 		let col_ids = cols.each_ref().map(|col| store.push(col.as_view()));
 		let (num_ev, den_ev) = frac_add_mle::evaluators(col_ids);

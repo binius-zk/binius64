@@ -133,7 +133,8 @@ impl KeySegment {
 							for value_index in 0..(8 >> P::LOG_WIDTH) {
 								unsafe {
 									let packed_mask_index = ((byte >> (value_index * P::WIDTH))
-										& low_bits_mask) as usize;
+										& low_bits_mask)
+										as usize;
 
 									// Safety:
 									// - `packed_masks_map` holds one entry per possible

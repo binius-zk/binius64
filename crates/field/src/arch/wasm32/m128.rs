@@ -20,7 +20,7 @@ use crate::{
 	arch::portable::packed_arithmetic::interleave_mask_even,
 	divisible::impl_divisible_memcast,
 	packed_fields::primitive::PackedPrimitiveType,
-	underlier::{SmallU, U1, U2, U4, Underlier, UnderlierView, impl_divisible_bitmask},
+	underlier::{SmallU, Underlier, impl_divisible_bitmask},
 };
 
 #[derive(Copy, Clone, From, Into)]

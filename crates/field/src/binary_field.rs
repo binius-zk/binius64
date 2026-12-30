@@ -563,7 +563,9 @@ macro_rules! impl_field_extension {
 				unsafe {
 					$subfield_name::from_underlier(Divisible::<
 						<$subfield_name as UnderlierView>::Underlier,
-					>::get_unchecked(&self.to_underlier(), i))
+					>::get_unchecked(
+						&self.to_underlier(), i
+					))
 				}
 			}
 

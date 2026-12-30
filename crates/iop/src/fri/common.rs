@@ -400,7 +400,12 @@ where
 		proof_size,
 		reduced_log_dim,
 		fold_arities,
-	} = choose_batch_size_and_arities_multi(merkle_scheme, &committed, log_inv_rate, n_test_queries);
+	} = choose_batch_size_and_arities_multi(
+		merkle_scheme,
+		&committed,
+		log_inv_rate,
+		n_test_queries,
+	);
 
 	// Resolve each oracle's concrete log_batch_size (fixed, or chosen to reduce to the shared
 	// dimension), paired with its committed message length and is_zk flag.

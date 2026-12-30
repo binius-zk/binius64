@@ -34,7 +34,7 @@ The codebase is formatted with a nightly version of `cargo fmt` because stable d
 options we use. You can run the formatter, the linter, the documentation build and the spell checker with
 
 ```bash
-$ cargo +nightly-2026-07-01 fmt  # see prek.toml for the exact nightly version checked by CI
+$ cargo +nightly-2026-12-01 fmt  # see prek.toml for the exact nightly version checked by CI
 $ cargo clippy --workspace --all-targets --all-features -- -D warnings
 $ cargo doc --no-deps --document-private-items
 $ typos

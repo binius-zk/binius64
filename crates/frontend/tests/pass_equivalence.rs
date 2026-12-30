@@ -314,14 +314,16 @@ fn spec() -> impl Strategy<Value = Spec> {
 		prop::collection::vec((index(), index()), 0..3),
 		prop::collection::vec(any::<u64>(), 1..8),
 	)
-		.prop_map(|(n_witness, n_inout, constants, ops, promotions, assertions, inputs)| Spec {
-			n_witness,
-			n_inout,
-			constants,
-			ops,
-			promotions,
-			assertions,
-			inputs,
+		.prop_map(|(n_witness, n_inout, constants, ops, promotions, assertions, inputs)| {
+			Spec {
+				n_witness,
+				n_inout,
+				constants,
+				ops,
+				promotions,
+				assertions,
+				inputs,
+			}
 		})
 }
 

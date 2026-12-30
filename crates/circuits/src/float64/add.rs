@@ -718,9 +718,9 @@ mod tests {
 		let test_cases = [
 			// (same_sign, sum_norm, exp_add, sign_a, diff_norm, exp_sub, sign_sub, mags_equal)
 			(1u64 << 63, 0x8000000000000000u64, 1024, 0, 0x4000000000000000u64, 1020, 1, 0), /* Same sign - use add path */
-			(0, 0x8000000000000000u64, 1024, 0, 0x4000000000000000u64, 1020, 1, 0),          /* Different
-			                                                                                  * sign - use
-			                                                                                  * sub path */
+			(0, 0x8000000000000000u64, 1024, 0, 0x4000000000000000u64, 1020, 1, 0), /* Different
+			                                                                         * sign - use
+			                                                                         * sub path */
 			(0, 0x8000000000000000u64, 1024, 0, 0x4000000000000000u64, 1020, 1, 1u64 << 63), /* Exact cancellation */
 		];
 
