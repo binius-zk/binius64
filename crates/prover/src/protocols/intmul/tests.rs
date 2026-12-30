@@ -128,8 +128,8 @@ fn prove_and_verify() {
 // zero-extended up to the constraint axis: byte-identical transcript, identical output claims, and
 // the proof still verifies against the axis's variable count.
 //
-// This is the guarantee that lets the M4 prover stop materializing the padding rows (BINIUS-388)
-// without moving anything on the wire. Byte-identity is the whole story here, and it is exactly
+// This is the guarantee that lets the batched chip prover avoid materializing padding rows
+// without changing anything on the wire. Byte-identity is the whole story here, and it is exactly
 // what makes the word-level zero-extension the safe design: the padded side is the pre-existing,
 // tested path, so the two sides agreeing byte for byte leaves no room for the reduction's phases to
 // have been given the wrong padding value.

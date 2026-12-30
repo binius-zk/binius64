@@ -11,16 +11,16 @@
 //! FRI parameters, the oracle specs. No length in the protocol depends on a received value, so
 //! one circuit verifies every proof of that shape.
 //!
-//! [`RecursiveCircuit::build`] therefore reads a [`VerifierM4`] and never a proof.
+//! [`RecursiveCircuit::build`] therefore reads a [`Verifier`] and never a proof.
 //! A proof is needed only to fill a witness.
 //!
 //! # Going deeper
 //!
-//! What `build` returns is an ordinary circuit, so it has an ordinary [`VerifierM4`].
+//! What `build` returns is an ordinary circuit, so it has an ordinary [`Verifier`].
 //! Building again over that verifier is one level deeper.
 //!
 //! ```text
-//!   VerifierM4(inner) -> build -> circuit_1 -> VerifierM4(circuit_1) -> build -> circuit_2
+//!   Verifier(inner) -> build -> circuit_1 -> Verifier(circuit_1) -> build -> circuit_2
 //! ```
 //!
 //! What a level costs depends on how it settles the inner wiring claims.
@@ -46,7 +46,7 @@ use binius_hash::StdHashSuite;
 use binius_ip::channel::WordIPVerifierChannel;
 use binius_transcript::VerifierTranscript;
 use binius_verifier::{
-	VerifierM4,
+	Verifier,
 	config::StdChallenger,
 	protocols::shift::{DeferredWiringClaim, WiringEvalClaim},
 };
@@ -103,7 +103,7 @@ pub enum Discharge {
 	Deferred,
 }
 
-/// A Binius64 circuit that verifies composite M4 Binius64 proofs of one inner shape.
+/// A Binius64 circuit that verifies composite Binius64 proofs of one inner shape.
 ///
 /// The inner statement is the circuit's public interface. Whoever checks an outer proof reads
 /// which statement was verified, rather than trusting whoever filled the witness.
@@ -111,14 +111,14 @@ pub enum Discharge {
 /// The shape is owned rather than borrowed, so a witness cannot be filled against a verifier
 /// that differs from the one the circuit was recorded from.
 ///
-/// See [`IOPVerifierM4`](binius_verifier::IOPVerifierM4) for what a composite proof does and does
+/// See [`IOPVerifier`](binius_verifier::IOPVerifier) for what a composite proof does and does
 /// not establish.
 pub struct RecursiveCircuit {
 	/// The inner shape this circuit verifies.
 	///
 	/// Held because filling a witness replays the same verifier that built the circuit.
 	/// A different one would visit different operations and desync the wire cursor.
-	verifier: VerifierM4<StdHashSuite>,
+	verifier: Verifier<StdHashSuite>,
 
 	/// The compiled circuit, and the wires a witness must supply.
 	recorded: Recorded,
@@ -154,14 +154,14 @@ impl RecursiveCircuit {
 	/// of it drives [`Binius64BuilderChannel`] directly and chooses what to
 	/// [`bind_public`](Binius64BuilderChannel::bind_public).
 	///
-	/// [`VerifierM4`] is [`Clone`], so a caller still needing the shape elsewhere clones it here
+	/// [`Verifier`] is [`Clone`], so a caller still needing the shape elsewhere clones it here
 	/// rather than paying for a clone this constructor does not need.
 	///
 	/// # Errors
 	///
 	/// Returns [`Error::Verifier`] when the shape itself is unsatisfiable, which a build-time
 	/// constant assertion decides before any proof exists.
-	pub fn build(verifier: VerifierM4<StdHashSuite>) -> Result<Self, Error> {
+	pub fn build(verifier: Verifier<StdHashSuite>) -> Result<Self, Error> {
 		Self::build_with(verifier, Discharge::InCircuit)
 	}
 
@@ -173,7 +173,7 @@ impl RecursiveCircuit {
 	///
 	/// Returns an error when the shape itself is unsatisfiable.
 	pub fn build_with(
-		verifier: VerifierM4<StdHashSuite>,
+		verifier: Verifier<StdHashSuite>,
 		discharge: Discharge,
 	) -> Result<Self, Error> {
 		let mut channel = verifier
@@ -251,7 +251,7 @@ impl RecursiveCircuit {
 	}
 
 	/// The inner shape this circuit verifies.
-	pub const fn inner(&self) -> &VerifierM4<StdHashSuite> {
+	pub const fn inner(&self) -> &Verifier<StdHashSuite> {
 		&self.verifier
 	}
 
@@ -365,7 +365,7 @@ impl RecursiveCircuit {
 	///   the outer proof verifies  +  the deferred claims hold  =  the inner proof verifies
 	/// ```
 	///
-	/// See [`IOPVerifierM4`](binius_verifier::IOPVerifierM4) for what a composite proof does and
+	/// See [`IOPVerifier`](binius_verifier::IOPVerifier) for what a composite proof does and
 	/// does not establish.
 	///
 	/// The verifier passed in must be one for this circuit.
@@ -378,7 +378,7 @@ impl RecursiveCircuit {
 	/// Returns an error when any deferred claim does not hold.
 	pub fn verify_outer(
 		&self,
-		outer: &VerifierM4<StdHashSuite>,
+		outer: &Verifier<StdHashSuite>,
 		inout: &[Word],
 		proof: Vec<u8>,
 	) -> Result<(), Error> {

@@ -22,13 +22,13 @@ use binius_spartan_frontend::constraint_system::WitnessLayout;
 use binius_spartan_prover::wrapper::{ReplayChannel, ZKWrappedProverChannel};
 use binius_transcript::{ProverTranscript, fiat_shamir::Challenger};
 use binius_utils::{DeserializeBytes, SerializeBytes, serialization::SerializationError};
-use binius_verifier::{IOPVerifierM4, zk_config::ZKVerifier};
+use binius_verifier::{IOPVerifier, zk_config::ZKVerifier};
 use bytes::{Buf, BufMut};
 use digest::Output;
 use rand::CryptoRng;
 
 use crate::{
-	ChipIOPProver, IOPProverM4, composite::build_key_collections, protocols::shift::KeyCollection,
+	ChipIOPProver, IOPProver, protocols::shift::KeyCollection, prove::build_key_collections,
 };
 
 type ProverNTT<F> = NeighborsLastMultiThread<GaoMateerPreExpanded<F>>;
@@ -37,10 +37,10 @@ const SERIALIZATION_VERSION: u32 = 2;
 
 /// Zero-knowledge prover for Binius64 constraint systems.
 ///
-/// Wraps [`IOPProverM4`] with a Spartan-based ZK wrapper. Call [`Self::setup`] with
+/// Wraps [`IOPProver`] with a Spartan-based ZK wrapper. Call [`Self::setup`] with
 /// a [`ZKVerifier`], then [`Self::prove`] with witness data and a proof transcript.
 ///
-/// See [`IOPVerifierM4`] for what a composite proof does and does not establish.
+/// See [`IOPVerifier`] for what a composite proof does and does not establish.
 pub struct ZKProver<P, H>
 where
 	P: PackedField<Scalar = B128>,
@@ -48,8 +48,8 @@ where
 {
 	/// Shared with the verifier via an `Arc`, kept for [`SerializeBytes`].
 	constraint_system: Arc<ConstraintSystemM4>,
-	inner_iop_prover: IOPProverM4,
-	inner_iop_verifier: IOPVerifierM4,
+	inner_iop_prover: IOPProver,
+	inner_iop_verifier: IOPVerifier,
 	outer_iop_prover: binius_spartan_prover::IOPProver<B128>,
 	/// Shared with the verifier via an `Arc`, not owned outright.
 	/// Setup skips deep-cloning the layout, and each `prove` shares it with a reference-count
@@ -88,10 +88,10 @@ where
 	) -> Result<Self, Error> {
 		let constraint_system = zk_verifier.constraint_system_arc();
 
-		// Build the inner IOPProverM4.
+		// Build the inner IOPProver.
 		let inner_iop_verifier = zk_verifier.inner_iop_verifier().clone();
 		let inner_iop_prover =
-			IOPProverM4::with_key_collections(&inner_iop_verifier, key_collections);
+			IOPProver::with_key_collections(&inner_iop_verifier, key_collections);
 
 		// Reuse the padded outer constraint system and layout the verifier already built.
 		//
@@ -129,7 +129,7 @@ where
 	}
 
 	/// Returns a reference to the inner composite IOP prover.
-	pub const fn inner_iop_prover(&self) -> &IOPProverM4 {
+	pub const fn inner_iop_prover(&self) -> &IOPProver {
 		&self.inner_iop_prover
 	}
 

@@ -19,9 +19,9 @@ use crate::protocols::rerand::{self, OperandWitness};
 /// Proves the AND constraint reduction over the two operand columns `A` and `B`.
 ///
 /// This wraps [`UnivariateRoundProver`], the univariate-skip round, so both the
-/// single-instance prover and the M4 batch prover route their AND check through one entry point.
-/// Its multilinear rounds are one sumcheck with the operand-column MLE-checks of `operands`; see
-/// [`rerand::prove`].
+/// single-instance prover and the batched chip prover route their AND check through one entry
+/// point. Its multilinear rounds are one sumcheck with the operand-column MLE-checks of `operands`;
+/// see [`rerand::prove`].
 /// The `C` operand is never passed: the reduction derives `C = A & B` word-by-word, which is sound
 /// because folding is F2-linear on word bits (see [`UnivariateRoundProver::compute_message`]).
 ///
@@ -61,8 +61,8 @@ where
 	let [a, b] = columns;
 
 	// The column length is the row count: one row per constraint for the single-instance prover,
-	// one per (instance, constraint) pair for the M4 batch prover. The constraint axis rounds that
-	// count up to a power of two, and the rows in between read as zero.
+	// one per (instance, constraint) pair for the batched chip prover. The constraint axis rounds
+	// that count up to a power of two, and the rows in between read as zero.
 	assert_eq!(a.len(), b.len(), "the operand columns must have equal length");
 	let log_constraint_count = log2_ceil_usize(a.len());
 
@@ -109,7 +109,7 @@ mod tests {
 	use binius_transcript::{ProverTranscript, VerifierTranscript};
 	use binius_verifier::{
 		config::{B128, StdChallenger},
-		verify_bitand_reduction,
+		reduction::verify_bitand_reduction,
 	};
 	use rand::prelude::*;
 
@@ -119,8 +119,8 @@ mod tests {
 	// to one: byte-identical transcript, identical reduced claim, and the claim still verifies
 	// against the padded row count the verifier derives from the constraint system.
 	//
-	// This is the guarantee that lets the M4 prover stop materializing the padding rows
-	// (BINIUS-388) without moving anything on the wire.
+	// This is the guarantee that lets the batched chip prover avoid materializing padding rows
+	// without changing anything on the wire.
 	#[test]
 	fn unpadded_columns_reduce_identically_to_padded_ones() {
 		let mut rng = StdRng::seed_from_u64(0);

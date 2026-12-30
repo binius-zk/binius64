@@ -106,7 +106,7 @@ fn bench_prove_and_verify(c: &mut Criterion) {
 		let r_zhat_prime = F::random(&mut rng);
 
 		// SHA256 has no IMUL or BMUL constraints, so those evals are zero, exactly as the real
-		// prover/verifier synthesize them (`prove.rs` / `verify.rs` `None` branch).
+		// prover/verifier synthesize them (`main_chip.rs` / `reduction.rs` `None` branch).
 		let operand_claims = [
 			vec![F::random(&mut rng)],
 			vec![F::random(&mut rng); 3],
@@ -207,7 +207,7 @@ fn bench_shift_phases(c: &mut Criterion) {
 	// Prepare the operator data. Sampling is cheap and not part of any benched phase, so a
 	// throwaway transcript stands in for the proving one and yields realistic-magnitude data.
 	// SHA256 has no IMUL or BMUL constraints, so those evals are zero, matching the real prover
-	// (`prove.rs` `None` branch).
+	// (`main_chip.rs` `None` branch).
 	let prepared = OperandClaims {
 		r_x,
 		r_zhat_prime,

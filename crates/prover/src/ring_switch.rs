@@ -32,7 +32,7 @@ use itertools::izip;
 
 use crate::{
 	bit_matrix::{ColumnSums, LOG_WEIGHTS_PER_TABLE, RowFoldTables},
-	prove::pack_witness,
+	main_chip::pack_witness,
 };
 
 /// Base-2 log of the low-factor length the tensor split targets.

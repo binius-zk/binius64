@@ -21,20 +21,20 @@ use binius_core::{
 use binius_field::{Field, Ghash128b, Random, arch::OptimalPackedB128};
 use binius_frontend::{CircuitBuilder, CircuitM4, Options, Wire};
 use binius_hash::StdHashSuite;
-use binius_prover::{ProverM4, zk_config::ZKProver};
+use binius_prover::{Prover, zk_config::ZKProver};
 use binius_transcript::ProverTranscript;
 use binius_utils::{DeserializeBytes, SerializeBytes};
 use binius_verifier::{
-	Error as VerifierError, VerifierM4, config::StdChallenger, zk_config::ZKVerifier,
+	Error as VerifierError, Verifier, config::StdChallenger, zk_config::ZKVerifier,
 };
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 fn prove_verify(cs: &ConstraintSystemM4, witness: &WitnessM4) {
 	const LOG_INV_RATE: usize = 1;
 
-	let verifier = VerifierM4::<StdHashSuite>::setup(cs, LOG_INV_RATE).unwrap();
+	let verifier = Verifier::<StdHashSuite>::setup(cs, LOG_INV_RATE).unwrap();
 
-	let prover = ProverM4::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
+	let prover = Prover::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
 
 	let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 	prover.prove(witness, &mut prover_transcript).unwrap();
@@ -338,8 +338,8 @@ fn test_padded_constraint_lists_produce_an_identical_proof() {
 fn prove_to_bytes(cs: &ConstraintSystemM4, witness: &WitnessM4) -> Vec<u8> {
 	const LOG_INV_RATE: usize = 1;
 
-	let verifier = VerifierM4::<StdHashSuite>::setup(cs, LOG_INV_RATE).unwrap();
-	let prover = ProverM4::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
+	let verifier = Verifier::<StdHashSuite>::setup(cs, LOG_INV_RATE).unwrap();
+	let prover = Prover::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
 
 	let mut transcript = ProverTranscript::new(StdChallenger::default());
 	prover.prove(witness, &mut transcript).unwrap();
@@ -348,8 +348,8 @@ fn prove_to_bytes(cs: &ConstraintSystemM4, witness: &WitnessM4) -> Vec<u8> {
 
 /// A SHA-256 circuit uses only AND constraints, so its constraint system has zero IMUL
 /// constraints. This locks in that the prover and verifier skip the IntMul reduction entirely
-/// (rather than padding up to a dummy IMUL constraint); see `IOPProver::prove` /
-/// `IOPVerifier::verify`.
+/// (rather than padding up to a dummy IMUL constraint); see `MainIOPProver::prove` /
+/// `MainIOPVerifier::verify`.
 #[test]
 fn test_prove_verify_zero_imul_constraints() {
 	let (cs, witness) = sha256_preimage_circuit();
@@ -562,8 +562,8 @@ fn test_prove_verify_rejects_violated_zero_constraint() {
 	};
 	assert!(corrupted_witness.verify(&cs).is_err());
 
-	let verifier = VerifierM4::<StdHashSuite>::setup(&cs, LOG_INV_RATE).unwrap();
-	let prover = ProverM4::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
+	let verifier = Verifier::<StdHashSuite>::setup(&cs, LOG_INV_RATE).unwrap();
+	let prover = Prover::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
 
 	let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 	prover

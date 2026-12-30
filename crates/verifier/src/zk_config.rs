@@ -43,20 +43,20 @@ use binius_utils::{DeserializeBytes, SerializeBytes, serialization::Serializatio
 use bytes::{Buf, BufMut};
 use digest::Output;
 
-use crate::{IOPVerifierM4, protocols::shift::WiringEvalClaim, verify::SECURITY_BITS};
+use crate::{IOPVerifier, protocols::shift::WiringEvalClaim, verify::SECURITY_BITS};
 
 const SERIALIZATION_VERSION: u32 = 2;
 
 /// Zero-knowledge verifier for Binius64 constraint systems.
 ///
-/// Wraps [`IOPVerifierM4`] with a Spartan-based ZK wrapper. Call [`Self::setup`] with
+/// Wraps [`IOPVerifier`] with a Spartan-based ZK wrapper. Call [`Self::setup`] with
 /// a constraint system, then [`Self::verify`] with public inputs and a proof transcript.
 ///
-/// See [`IOPVerifierM4`] for what a composite proof does and does not establish.
+/// See [`IOPVerifier`] for what a composite proof does and does not establish.
 #[derive(Clone)]
 pub struct ZKVerifier<H: HashSuite> {
 	constraint_system: Arc<ConstraintSystemM4>,
-	inner_iop_verifier: IOPVerifierM4,
+	inner_iop_verifier: IOPVerifier,
 	outer_iop_verifier: IronSpartanIOPVerifier<B128>,
 	outer_layout: Arc<WitnessLayout<B128>>,
 	basefold_compiler: BaseFoldVerifierCompiler<B128>,
@@ -80,7 +80,7 @@ where
 
 		cs.validate()?;
 
-		let inner_iop_verifier = IOPVerifierM4::new(cs);
+		let inner_iop_verifier = IOPVerifier::new(cs);
 
 		// Symbolically execute the inner verifier to build the outer constraint system.
 		let dummy_inout_words = vec![Word::ZERO; cs.main.cs.n_inout];
@@ -157,7 +157,7 @@ where
 	}
 
 	/// Returns a reference to the inner composite IOP verifier.
-	pub const fn inner_iop_verifier(&self) -> &IOPVerifierM4 {
+	pub const fn inner_iop_verifier(&self) -> &IOPVerifier {
 		&self.inner_iop_verifier
 	}
 

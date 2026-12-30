@@ -34,10 +34,10 @@ use binius_circuits::hash_based_sig::{
 };
 use binius_frontend::{CircuitBuilder, CircuitM4, CircuitStat};
 use binius_hash::StdHashSuite;
-use binius_prover::{OptimalPackedB128, ProverM4};
+use binius_prover::{OptimalPackedB128, Prover};
 use binius_transcript::ProverTranscript;
 use binius_utils::rayon::prelude::*;
-use binius_verifier::{VerifierM4, config::StdChallenger};
+use binius_verifier::{Verifier, config::StdChallenger};
 use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
 use tracing::{debug, info_span, level_filters::LevelFilter};
 use tracing_forest::ForestLayer;
@@ -144,8 +144,8 @@ fn prove_hash_based_sig() {
 	let cs = circuit.to_constraint_system();
 	cs.validate().unwrap();
 
-	let verifier = VerifierM4::<StdHashSuite>::setup(&cs, LOG_INV_RATE).unwrap();
-	let prover = ProverM4::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
+	let verifier = Verifier::<StdHashSuite>::setup(&cs, LOG_INV_RATE).unwrap();
+	let prover = Prover::<OptimalPackedB128, StdHashSuite>::setup(&verifier);
 
 	// Warm up first, discarding the proof. This pays the one-time costs — thread-pool spin-up,
 	// lazily built tables, page faults on the prover's scratch buffers — so the timed run below

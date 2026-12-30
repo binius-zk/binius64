@@ -15,7 +15,7 @@ use binius_hash::{Blake3HashSuite, StdHashSuite};
 use binius_hash_prover::ParallelHashSuite;
 use binius_prover::KeyCollection;
 use binius_utils::serialization::{DeserializeBytes, SerializeBytes};
-use binius_verifier::IOPVerifierM4;
+use binius_verifier::IOPVerifier;
 use clap::{Arg, ArgMatches, Args, Command, FromArgMatches};
 use digest::Output;
 
@@ -286,7 +286,7 @@ fn save_artifacts(
 
 	if let Some(path) = key_collection_path {
 		let key_collection_scope = tracing::info_span!("Building key collections").entered();
-		let iop_verifier = IOPVerifierM4::new(cs);
+		let iop_verifier = IOPVerifier::new(cs);
 		let key_collections = binius_prover::build_key_collections(&iop_verifier);
 		drop(key_collection_scope);
 		write_serialized(&key_collections, path)?;

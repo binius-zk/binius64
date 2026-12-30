@@ -33,7 +33,7 @@ use crate::{
 /// The Merkle commitment scheme over the committed field, for a given hash suite.
 pub(crate) type Scheme<H> = BinaryMerkleTreeScheme<B128, H>;
 
-/// IOP verifier for the M4 constraint reduction of a particular constraint system.
+/// IOP verifier for the data-parallel chip constraint reduction of a particular constraint system.
 ///
 /// This struct encapsulates the constraint system and the committed-multilinear shape, providing
 /// the core verification logic independent of the specific IOP compilation strategy. Most users
@@ -115,7 +115,7 @@ impl ChipIOPVerifier {
 		channel.into_oracle_schedule()
 	}
 
-	/// Verifies one M4 proof using an IOP channel.
+	/// Verifies one batched chip proof using an IOP channel.
 	///
 	/// This is the core verification logic, independent of the specific IOP compilation strategy.
 	/// For most users, [`ChipVerifier::verify_chip`] is the simpler interface.
@@ -209,7 +209,7 @@ impl ChipIOPVerifier {
 	}
 }
 
-/// Verifies the data-parallel M4 proof for a batch of `2^log_instances` circuit instances.
+/// Verifies the data-parallel chip proof for a batch of `2^log_instances` circuit instances.
 ///
 /// The proof reduces the whole batch to one claim about the committed trace, then opens the trace.
 /// One-time setup fixes the constraint system, the committed-oracle shape, and the FRI parameters.
@@ -294,7 +294,7 @@ where
 		&self.iop_compiler
 	}
 
-	/// Verifies one M4 proof.
+	/// Verifies one batched chip proof.
 	///
 	/// Creates the IOP channel from the transcript, delegates to [`ChipIOPVerifier::verify_chip`],
 	/// then finishes the channel.

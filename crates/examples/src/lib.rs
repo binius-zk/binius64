@@ -16,10 +16,10 @@ use binius_core::constraint_system::m4::{ConstraintSystemM4, WitnessM4};
 use binius_frontend::{CircuitBuilder, WitnessFiller};
 use binius_hash::sha256::Sha256HashSuite;
 use binius_hash_prover::ParallelHashSuite;
-use binius_prover::{KeyCollection, OptimalPackedB128, ProverM4, zk_config::ZKProver};
+use binius_prover::{KeyCollection, OptimalPackedB128, Prover, zk_config::ZKProver};
 use binius_utils::{DeserializeBytes, SerializeBytes};
 use binius_verifier::{
-	VerifierM4,
+	Verifier,
 	config::StdChallenger,
 	transcript::{ProverTranscript, VerifierTranscript},
 	zk_config::ZKVerifier,
@@ -72,9 +72,9 @@ pub enum HashSuiteType {
 }
 
 /// Standard verifier using SHA256 compression
-pub type StdVerifier = VerifierM4<Sha256HashSuite>;
+pub type StdVerifier = Verifier<Sha256HashSuite>;
 /// Standard prover using SHA256 compression
-pub type StdProver = ProverM4<OptimalPackedB128, Sha256HashSuite>;
+pub type StdProver = Prover<OptimalPackedB128, Sha256HashSuite>;
 /// Standard ZK verifier using SHA256 compression
 pub type StdZKVerifier = ZKVerifier<Sha256HashSuite>;
 /// Standard ZK prover using SHA256 compression
@@ -89,13 +89,13 @@ pub fn setup<H>(
 	cs: &ConstraintSystemM4,
 	log_inv_rate: usize,
 	key_collections: Option<Vec<KeyCollection>>,
-) -> Result<(VerifierM4<H>, ProverM4<OptimalPackedB128, H>)>
+) -> Result<(Verifier<H>, Prover<OptimalPackedB128, H>)>
 where
 	H: ParallelHashSuite,
 	Output<H::LeafHash>: SerializeBytes + DeserializeBytes,
 {
 	let _setup_guard = tracing::info_span!("Setup", log_inv_rate).entered();
-	let verifier = VerifierM4::<H>::setup(cs, log_inv_rate)?;
+	let verifier = Verifier::<H>::setup(cs, log_inv_rate)?;
 	let prover = if let Some(key_collections) = key_collections {
 		let expected = 1 + verifier.iop_verifier().chips().len();
 		anyhow::ensure!(
@@ -104,9 +104,9 @@ where
 			verifier.iop_verifier().chips().len(),
 			key_collections.len()
 		);
-		ProverM4::setup_with_key_collections(&verifier, key_collections)
+		Prover::setup_with_key_collections(&verifier, key_collections)
 	} else {
-		ProverM4::setup(&verifier)
+		Prover::setup(&verifier)
 	};
 	Ok((verifier, prover))
 }
@@ -129,13 +129,13 @@ where
 
 /// Set up only the verifier (no prover) for the given composite constraint system using `H` as the
 /// Merkle hash suite. Cheaper than `setup` when proving is not needed.
-pub fn setup_verifier<H>(cs: &ConstraintSystemM4, log_inv_rate: usize) -> Result<VerifierM4<H>>
+pub fn setup_verifier<H>(cs: &ConstraintSystemM4, log_inv_rate: usize) -> Result<Verifier<H>>
 where
 	H: ParallelHashSuite,
 	Output<H::LeafHash>: SerializeBytes + DeserializeBytes,
 {
 	let _setup_guard = tracing::info_span!("Setup", log_inv_rate).entered();
-	Ok(VerifierM4::<H>::setup(cs, log_inv_rate)?)
+	Ok(Verifier::<H>::setup(cs, log_inv_rate)?)
 }
 
 /// Set up only the ZK verifier (no prover) for the given composite constraint system using `H` as
@@ -151,7 +151,7 @@ where
 
 /// Run the prover and return the raw proof transcript bytes.
 pub fn create_proof<H>(
-	prover: &ProverM4<OptimalPackedB128, H>,
+	prover: &Prover<OptimalPackedB128, H>,
 	witness: &WitnessM4,
 ) -> Result<Vec<u8>>
 where
@@ -187,7 +187,7 @@ where
 
 /// Verify a proof given its raw transcript bytes.
 pub fn check_proof<H>(
-	verifier: &VerifierM4<H>,
+	verifier: &Verifier<H>,
 	witness: &WitnessM4,
 	proof_bytes: Vec<u8>,
 ) -> Result<()>
@@ -227,8 +227,8 @@ where
 }
 
 pub fn prove_verify<H>(
-	verifier: &VerifierM4<H>,
-	prover: &ProverM4<OptimalPackedB128, H>,
+	verifier: &Verifier<H>,
+	prover: &Prover<OptimalPackedB128, H>,
 	witness: &WitnessM4,
 ) -> Result<()>
 where

@@ -192,7 +192,7 @@ mod test {
 	use binius_verifier::{
 		config::{B128, StdChallenger},
 		protocols::bitand::{AndCheckOutput, SKIPPED_VARS},
-		verify_bitand_reduction,
+		reduction::verify_bitand_reduction,
 	};
 	use rand::prelude::*;
 
