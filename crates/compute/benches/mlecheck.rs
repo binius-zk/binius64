@@ -1,9 +1,9 @@
 // Copyright 2026 The Binius Developers
 
-//! Gruen MLE-check of `a * b - c`: the real `SharedMleCheckProver` against the HAL prover.
+//! Gruen MLE-check of `a * b - c`: `SharedMleCheckProver` against `ComputeMleCheckProver`.
 
 use binius_alloc::BufferPool;
-use binius_compute_hal::{
+use binius_compute::{
 	BoundComposition, Column, Compute, SimdCompute, mlecheck::ComputeMleCheckProver,
 };
 use binius_field::{FieldOps, PackedField, arch::OptimalPackedB128};
@@ -74,7 +74,7 @@ fn bench_mlecheck(criterion: &mut Criterion) {
 		});
 
 		let compute = SimdCompute::<P>::new();
-		group.bench_function(format!("hal_simd/n_vars={n_vars}"), |bench| {
+		group.bench_function(format!("compute_simd/n_vars={n_vars}"), |bench| {
 			bench.iter_batched(
 				|| {
 					(

@@ -132,11 +132,19 @@ fn chunk_map_eq<P: PackedField>(
 				out.push(eval_identity_eq(hi[bound.cols[0]], eq));
 			}
 			Composition::BivariateProduct => {
-				let cols: [usize; 2] = bound.cols.as_slice().try_into().unwrap();
+				let cols: [usize; 2] = bound
+					.cols
+					.as_slice()
+					.try_into()
+					.expect("validated composition arity");
 				out.extend(eval_quadratic_eq(lo, hi, cols, eq, |[a, b]| a * b, |[a, b]| a * b));
 			}
 			Composition::MulConstraint => {
-				let cols: [usize; 3] = bound.cols.as_slice().try_into().unwrap();
+				let cols: [usize; 3] = bound
+					.cols
+					.as_slice()
+					.try_into()
+					.expect("validated composition arity");
 				out.extend(eval_quadratic_eq(
 					lo,
 					hi,
@@ -147,7 +155,11 @@ fn chunk_map_eq<P: PackedField>(
 				));
 			}
 			Composition::FracAddNumerator => {
-				let cols: [usize; 4] = bound.cols.as_slice().try_into().unwrap();
+				let cols: [usize; 4] = bound
+					.cols
+					.as_slice()
+					.try_into()
+					.expect("validated composition arity");
 				out.extend(eval_quadratic_eq(
 					lo,
 					hi,
@@ -176,7 +188,11 @@ fn chunk_map_unweighted<P: PackedField>(
 				out.push(hi[bound.cols[0]][..len].iter().copied().sum());
 			}
 			Composition::BivariateProduct => {
-				let cols: [usize; 2] = bound.cols.as_slice().try_into().unwrap();
+				let cols: [usize; 2] = bound
+					.cols
+					.as_slice()
+					.try_into()
+					.expect("validated composition arity");
 				out.extend(eval_quadratic_unweighted(
 					lo,
 					hi,
@@ -187,7 +203,11 @@ fn chunk_map_unweighted<P: PackedField>(
 				));
 			}
 			Composition::MulConstraint => {
-				let cols: [usize; 3] = bound.cols.as_slice().try_into().unwrap();
+				let cols: [usize; 3] = bound
+					.cols
+					.as_slice()
+					.try_into()
+					.expect("validated composition arity");
 				out.extend(eval_quadratic_unweighted(
 					lo,
 					hi,
@@ -198,7 +218,11 @@ fn chunk_map_unweighted<P: PackedField>(
 				));
 			}
 			Composition::FracAddNumerator => {
-				let cols: [usize; 4] = bound.cols.as_slice().try_into().unwrap();
+				let cols: [usize; 4] = bound
+					.cols
+					.as_slice()
+					.try_into()
+					.expect("validated composition arity");
 				out.extend(eval_quadratic_unweighted(
 					lo,
 					hi,

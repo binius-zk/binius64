@@ -1,5 +1,5 @@
 [package]
-name = "binius-compute-hal"
+name = "binius-compute"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true

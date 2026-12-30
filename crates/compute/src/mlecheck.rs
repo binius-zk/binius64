@@ -1,14 +1,14 @@
 // Copyright 2026 The Binius Developers
 
-//! A drop-in [`MleCheckProver`] on [`Compute`]: the port of `SharedMleCheckProver`.
+//! A [`MleCheckProver`] implementation built on [`Compute`].
 //!
-//! The real prover owns an `MleStore` of columns and one evaluator per claim. Here the columns are
-//! [`Column`]s on a backend and the evaluators are [`BoundComposition`]s sharing one pass of
-//! [`Compute::fold_pair_map_reduce`].
+//! Columns are stored as [`Column`]s on a backend and claims are evaluated together in a single
+//! [`Compute::fold_pair_map_reduce`] pass over [`BoundComposition`]s.
 //!
-//! Each round is one [`Compute::fold_pair_map_reduce`] and one [`Compute::exec`]. Like the real
-//! prover, [`MleCheckProver::fold`] only records the challenge; the next `execute` (or `finish`)
-//! applies it inside that fused op. The eq weights are the backend's business (`eq_point`).
+//! Each round executes one [`Compute::fold_pair_map_reduce`] and one [`Compute::exec`].
+//! [`MleCheckProver::fold`] only records the challenge; the next `execute` applies it inside the
+//! fused round op, and `finish` applies the final challenge via [`Compute::fold_highest_var`] and
+//! [`Compute::to_host`]. Equality-indicator weighting is delegated to the backend via `eq_point`.
 
 use std::iter;
 

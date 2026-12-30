@@ -1,22 +1,33 @@
 // Copyright 2026 The Binius Developers
 
-//! A lazy compute backend for the Binius64 prover (design B: future combinators).
+//! Lazy compute backend abstraction for Binius64 provers.
 //!
-//! Every [`Compute`] op returns a description of work (a [`Compute::Future`]) instead of doing it.
-//! The host composes descriptions with [`Compute::join`] and [`Compute::then`], and a single
-//! [`Compute::exec`] runs the whole pipeline: the one synchronization point.
+//! Compute kernels return a lazy [`Compute::Future`] describing the work rather than executing it
+//! eagerly. Callers compose independent operations with [`Compute::join`] /
+//! [`Compute::join_all`] and dependent operations with [`Compute::then`], then execute the
+//! pipeline at an explicit [`Compute::exec`] synchronization point.
 //!
-//! Use this crate to write prover control flow (sumcheck, Fiat-Shamir) once, generic over a
-//! backend that may keep its data in a separate memory space.
+//! # When to use this crate
 //!
-//! Key types:
+//! Use this crate to write prover control flow (sumcheck, MLE-check, Fiat-Shamir) once, generic
+//! over a backend that may keep its buffers in a separate memory space (such as GPU device
+//! memory).
+//!
+//! # Key types
+//!
 //! - [`Compute`]: the backend trait.
-//! - [`Composition`] / [`BoundComposition`]: the fixed set of sumcheck compositions and their
+//! - [`Column`]: an owned or borrowed device-resident field buffer.
+//! - [`Composition`] / [`BoundComposition`]: the closed set of sumcheck compositions and their
 //!   column index mappings.
-//! - [`ReferenceCompute`], [`SimdCompute`]: the scalar reference and SIMD/Rayon backends.
-//! - [`sumcheck::prove`], [`mlecheck::ComputeMleCheckProver`]: shared prover drivers.
+//! - [`ReferenceCompute`], [`SimdCompute`]: scalar reference and SIMD/Rayon CPU backends.
+//! - [`sumcheck::prove`], [`mlecheck::ComputeMleCheckProver`]: backend-generic prover drivers.
 //!
-//! Related crates: `binius-math` (multilinear helpers), `binius-ip` (the sumcheck verifier).
+//! # Related crates
+//!
+//! - `binius-math`: multilinear helpers and packed field buffers.
+//! - `binius-ip` / `binius-ip-prover`: interactive polynomial protocol verifiers and CPU provers.
+
+#![warn(rustdoc::missing_crate_level_docs)]
 
 // Kept internal as a reference simulated-device backend to validate device-memory API
 // compatibility.
@@ -135,10 +146,10 @@ impl BoundComposition {
 	}
 }
 
-/// A column of a sumcheck: owned by the host, or lent for the whole proof.
+/// A column of a sumcheck: owned by the caller, or borrowed read-only until its first fold.
 ///
-/// A lent column is read in place; its first fold writes a fresh half-size [`Column::Owned`] buffer
-/// instead of copying the column up front (the real prover's `Column::Borrowed`).
+/// A borrowed column is read in place; its first fold writes a fresh half-size [`Column::Owned`]
+/// buffer instead of copying the column up front.
 pub enum Column<V, S> {
 	/// A buffer the backend may overwrite.
 	Owned(V),
@@ -257,7 +268,7 @@ pub trait Compute<F: BinaryField>: Sync {
 	/// Over handle-valued futures (`FieldVec`s) this is free on a device: the backend enqueues `a`,
 	/// calls `f` with the handles, and keeps enqueuing, so the chain is one submission. A bind
 	/// whose closure consumes a device-computed scalar (e.g. the `F` of `inner_product`) forces a
-	/// hidden device-to-host sync inside `exec`. `FakeDeviceCompute` counts those.
+	/// hidden device-to-host sync inside `exec`.
 	///
 	/// `f` is opaque until its input exists: the backend can enqueue back-to-back but cannot fuse
 	/// across it. Fusion needs an explicit op, such as `fold_pair_map_reduce`.
