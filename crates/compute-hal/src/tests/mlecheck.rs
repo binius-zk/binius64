@@ -3,10 +3,6 @@
 //! `ComputeMleCheckProver` against the real `SharedMleCheckProver`: same inputs, same transcript.
 
 use binius_alloc::GlobalAllocator;
-use binius_compute_hal::{
-	BoundComposition, Column, Compute, FakeDeviceCompute, ReferenceCompute, SimdCompute,
-	mlecheck::ComputeMleCheckProver,
-};
 use binius_field::{Ghash128b as F, arch::OptimalPackedB128 as P};
 use binius_ip_prover::sumcheck::{
 	MleToSumCheckDecorator, PaddedSumcheckDecorator,
@@ -24,6 +20,11 @@ use binius_math::{
 use binius_transcript::{ProverTranscript, fiat_shamir::HasherChallenger};
 use either::Either;
 use rand::{SeedableRng, rngs::StdRng};
+
+use crate::{
+	BoundComposition, Column, Compute, ReferenceCompute, SimdCompute, fake::FakeDeviceCompute,
+	mlecheck::ComputeMleCheckProver,
+};
 
 type Transcript = ProverTranscript<HasherChallenger<sha2::Sha256>>;
 type Simd = SimdCompute<P>;

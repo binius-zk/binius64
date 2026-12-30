@@ -13,11 +13,14 @@
 //! - [`Compute`]: the backend trait.
 //! - [`Composition`] / [`BoundComposition`]: the fixed set of sumcheck compositions and their
 //!   column index mappings.
-//! - [`ReferenceCompute`], [`SimdCompute`], [`FakeDeviceCompute`]: the backends.
+//! - [`ReferenceCompute`], [`SimdCompute`]: the scalar reference and SIMD/Rayon backends.
 //! - [`sumcheck::prove`], [`mlecheck::ComputeMleCheckProver`]: shared prover drivers.
 //!
 //! Related crates: `binius-math` (multilinear helpers), `binius-ip` (the sumcheck verifier).
 
+// Kept internal as a reference simulated-device backend to validate device-memory API
+// compatibility.
+#[allow(dead_code)]
 mod fake;
 pub mod mlecheck;
 mod reference;
@@ -28,7 +31,6 @@ mod tests;
 
 use binius_core::word::Word;
 use binius_field::{BinaryField, FieldOps};
-pub use fake::{ExecStats, FakeDeviceCompute, Stats};
 pub use reference::ReferenceCompute;
 pub use simd::SimdCompute;
 

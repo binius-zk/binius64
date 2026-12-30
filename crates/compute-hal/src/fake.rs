@@ -105,11 +105,15 @@ impl<F> Default for FakeDeviceCompute<F> {
 impl<F: Field> FakeDeviceCompute<F> {
 	/// The counters so far.
 	pub fn stats(&self) -> Stats {
-		self.arena.lock().unwrap().stats.clone()
+		self.arena
+			.lock()
+			.expect("arena mutex not poisoned")
+			.stats
+			.clone()
 	}
 
 	fn upload(&self, values: Vec<F>) -> FakeVec {
-		let mut arena = self.arena.lock().unwrap();
+		let mut arena = self.arena.lock().expect("arena mutex not poisoned");
 		arena.stats.h2d_calls += 1;
 		arena.stats.h2d_elems += values.len();
 		push(&mut arena, values)
@@ -117,7 +121,7 @@ impl<F: Field> FakeDeviceCompute<F> {
 }
 
 fn launch<F: Field>(arena: &Mutex<Arena<F>>) -> std::sync::MutexGuard<'_, Arena<F>> {
-	let mut guard = arena.lock().unwrap();
+	let mut guard = arena.lock().expect("arena mutex not poisoned");
 	guard.stats.launches += 1;
 	guard.cur.launches += 1;
 	guard
@@ -168,7 +172,7 @@ impl<F: BinaryField> Compute<F> for FakeDeviceCompute<F> {
 	}
 
 	fn copy_words_from_host(&self, words: &[Word]) -> usize {
-		let mut arena = self.arena.lock().unwrap();
+		let mut arena = self.arena.lock().expect("arena mutex not poisoned");
 		arena.stats.h2d_calls += 1;
 		arena.stats.h2d_elems += words.len();
 		arena.words.push(words.to_vec());
@@ -195,7 +199,7 @@ impl<F: BinaryField> Compute<F> for FakeDeviceCompute<F> {
 	{
 		let arena = self.arena.clone();
 		Box::new(move || {
-			let mut arena = arena.lock().unwrap();
+			let mut arena = arena.lock().expect("arena mutex not poisoned");
 			let out = arena.fields[id(&v)].clone();
 			arena.stats.d2h_calls += 1;
 			arena.stats.d2h_elems += out.len();
@@ -331,10 +335,13 @@ impl<F: BinaryField> Compute<F> for FakeDeviceCompute<F> {
 	) -> Lazy<'a, B> {
 		let arena = self.arena.clone();
 		Box::new(move || {
-			let before = arena.lock().unwrap().pending_scalars;
+			let before = arena
+				.lock()
+				.expect("arena mutex not poisoned")
+				.pending_scalars;
 			let a = a();
 			{
-				let mut arena = arena.lock().unwrap();
+				let mut arena = arena.lock().expect("arena mutex not poisoned");
 				if arena.pending_scalars > before {
 					arena.pending_scalars = before;
 					arena.stats.hidden_syncs += 1;
@@ -346,9 +353,9 @@ impl<F: BinaryField> Compute<F> for FakeDeviceCompute<F> {
 	}
 
 	fn exec<'a, T: Send + 'a>(&self, f: Lazy<'a, T>) -> T {
-		self.arena.lock().unwrap().cur = ExecStats::default();
+		self.arena.lock().expect("arena mutex not poisoned").cur = ExecStats::default();
 		let out = f();
-		let mut arena = self.arena.lock().unwrap();
+		let mut arena = self.arena.lock().expect("arena mutex not poisoned");
 		arena.stats.execs += 1;
 		arena.pending_scalars = 0;
 		let cur = arena.cur;

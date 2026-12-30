@@ -1,5 +1,7 @@
 // Copyright 2026 The Binius Developers
 
+mod mlecheck;
+
 use binius_core::word::Word;
 use binius_field::{Field, Ghash128b as B128, arch::OptimalPackedB128};
 use binius_ip::sumcheck::verify;
@@ -12,8 +14,10 @@ use binius_transcript::{ProverTranscript, fiat_shamir::HasherChallenger};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 use crate::{
-	BoundComposition, Column, Composition, Compute, ExecStats, FakeDeviceCompute, ReferenceCompute,
-	SimdCompute, mlecheck::ComputeMleCheckProver, reference, sumcheck,
+	BoundComposition, Column, Composition, Compute, ReferenceCompute, SimdCompute,
+	fake::{ExecStats, FakeDeviceCompute},
+	mlecheck::ComputeMleCheckProver,
+	reference, sumcheck,
 };
 
 type Simd = SimdCompute<OptimalPackedB128>;
