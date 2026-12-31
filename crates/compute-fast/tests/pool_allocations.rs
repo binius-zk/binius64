@@ -72,7 +72,7 @@ struct Inputs<'a> {
 	comps: &'a [BoundComposition],
 }
 
-fn run_ops<A: Allocator + Send>(
+fn run_ops<A: Allocator>(
 	c: &FastCompute<P, A>,
 	inputs: &Inputs<'_>,
 	borrowed: [&<FastCompute<P, A> as Compute<B128>>::FieldVec; 3],
