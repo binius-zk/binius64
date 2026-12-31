@@ -155,6 +155,7 @@ mod tests {
 	use std::iter;
 
 	use binius_alloc::GlobalAllocator;
+	use binius_compute_fast::BitAxisFolder;
 	use binius_field::PackedGhash1x128b;
 	use binius_frontend::{CircuitBuilder, Wire};
 	use binius_math::{
@@ -169,10 +170,7 @@ mod tests {
 	use rand::prelude::*;
 
 	use super::*;
-	use crate::{
-		fold_word::BitAxisFolder,
-		test_utils::{N_INPUT_WORDS, crc64_circuit, populate_crc64_witness},
-	};
+	use crate::test_utils::{N_INPUT_WORDS, crc64_circuit, populate_crc64_witness};
 
 	impl<F: BinaryField, A: Allocator> FoldedWitness<F, A> {
 		/// Evaluates the witness at a point split into a bit half and a word half.

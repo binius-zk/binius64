@@ -13,7 +13,7 @@ binius-compute = { path = "../compute" }
 binius-core = { path = "../core" }
 binius-field = { path = "../field" }
 binius-math = { path = "../math" }
-binius-prover = { path = "../prover" }
+binius-utils = { path = "../utils" }
 rayon.workspace = true
 
 [dev-dependencies]
@@ -23,6 +23,7 @@ binius-math = { path = "../math", features = ["test-utils"] }
 binius-transcript = { path = "../transcript" }
 criterion.workspace = true
 either.workspace = true
+proptest.workspace = true
 rand.workspace = true
 sha2.workspace = true
 

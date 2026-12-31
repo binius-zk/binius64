@@ -7,6 +7,7 @@
 use std::iter;
 
 use binius_alloc::Allocator;
+use binius_compute_fast::BitAxisFolder;
 use binius_core::word::Word;
 use binius_field::{BinaryField, PackedField};
 use binius_ip_prover::{
@@ -20,8 +21,6 @@ use binius_ip_prover::{
 use binius_math::inner_product::inner_product;
 use binius_verifier::protocols::rerand::{OperandClaims, RerandOutput, SUMCHECK_DEGREE};
 use either::Either;
-
-use crate::fold_word::BitAxisFolder;
 
 /// One reduction's operand word columns with their per-bit claims.
 pub struct OperandWitness<'a, F> {

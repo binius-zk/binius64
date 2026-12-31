@@ -8,15 +8,13 @@ use std::{array, iter};
 use binius_core::word::Word;
 use binius_field::{BinaryField, Divisible, util::expand_subset_sums_array};
 
-use crate::bit_matrix::WEIGHTS_PER_TABLE;
+/// Number of bit positions covered by one byte-indexed subset-sum table.
+const WEIGHTS_PER_TABLE: usize = u8::BITS as usize;
 
 /// Subset sums of a word's bit weights, eight bit positions at a time.
 ///
 /// One table per byte of a word, each holding all 256 subset sums of that byte's eight weights.
 /// A byte of the word then indexes those eight weights' whole contribution in one load.
-///
-/// This is the bit-axis counterpart of the row tables the word-axis folder holds, and the two are
-/// built the same way.
 ///
 /// Storing the tables as a fixed-length array rather than a heap-allocated one is worth 9 to 18
 /// percent over the generic bytewise lookup in the field crate, which is why this specialization

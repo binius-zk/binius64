@@ -2,6 +2,7 @@
 // Copyright 2026 The Binius Developers
 
 use binius_alloc::GlobalAllocator;
+use binius_compute_fast::BitAxisFolder;
 use binius_core::word::Word;
 use binius_field::{Ghash128b, PackedGhash2x128b, Random};
 use binius_iop::channel::{OracleSpec, naive::NaiveVerifierChannel};
@@ -23,7 +24,6 @@ use super::{
 	prove::{IntMulProver, prove},
 	witness::Witness,
 };
-use crate::fold_word::BitAxisFolder;
 
 type F = Ghash128b;
 type P = PackedGhash2x128b;

@@ -167,6 +167,7 @@ where
 #[cfg(test)]
 mod tests {
 	use binius_alloc::GlobalAllocator;
+	use binius_compute_fast::BitAxisFolder;
 	use binius_core::word::Word;
 	use binius_field::{Ghash128b, PackedGhash2x128b, Random};
 	use binius_iop::channel::{OracleSpec, naive::NaiveVerifierChannel};
@@ -196,8 +197,8 @@ mod tests {
 		let prefix_tensor = eq_ind_partial_eval::<F>(prefix);
 		let suffix_tensor = eq_ind_partial_eval::<F>(suffix);
 
-		let partially_folded_witness = crate::fold_word::BitAxisFolder::new(prefix_tensor.as_ref())
-			.fold::<F, _>(&GlobalAllocator, words);
+		let partially_folded_witness =
+			BitAxisFolder::new(prefix_tensor.as_ref()).fold::<F, _>(&GlobalAllocator, words);
 
 		inner_product_buffers(&partially_folded_witness, &suffix_tensor)
 	}

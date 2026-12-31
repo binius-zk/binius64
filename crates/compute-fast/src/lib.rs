@@ -12,6 +12,8 @@
 //! - [`FastCompute`]: multi-threaded packed-field backend over [`FieldVec`] and Rayon,
 //!   parameterized by an [`Allocator`] (defaulting to [`GlobalAllocator`], or
 //!   [`&BufferPool`](BufferPool) to recycle working buffers).
+//! - [`BitAxisFolder`]: reusable Method-of-Four-Russians bit-axis word folder backing
+//!   [`Compute::fold_words`] and fused BitAnd operand folding.
 //!
 //! # Related crates
 //!
@@ -22,6 +24,7 @@
 
 #![warn(rustdoc::missing_crate_level_docs)]
 
+mod bit_axis;
 #[cfg(test)]
 mod tests;
 
@@ -43,7 +46,7 @@ use binius_math::{
 		fold::{fold_highest_var, fold_highest_var_inplace},
 	},
 };
-use binius_prover::fold_word::BitAxisFolder;
+pub use bit_axis::BitAxisFolder;
 use rayon::prelude::*;
 
 /// Multi-threaded packed-field SIMD backend using Rayon for parallelism, parameterized by an

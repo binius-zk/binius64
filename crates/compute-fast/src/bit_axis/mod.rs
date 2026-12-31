@@ -3,6 +3,9 @@
 
 //! Contracting the bit axis: one field element per word.
 
+mod lookup;
+mod output;
+
 use std::{array, hint::assert_unchecked, iter};
 
 use binius_alloc::Allocator;
@@ -10,8 +13,8 @@ use binius_core::word::Word;
 use binius_field::{BinaryField, PackedField};
 use binius_math::FieldBuffer;
 use binius_utils::rayon::prelude::*;
-
-use super::{lookup::BitWeightTables, output::PackedOutput};
+use lookup::BitWeightTables;
+use output::PackedOutput;
 
 /// Minimum words one parallel task folds along the bit axis.
 ///
@@ -29,11 +32,10 @@ const MIN_WORDS_PER_TASK: usize = 1 << 12;
 
 /// A reusable folder over a fixed vector of bit-index scalars.
 ///
-/// The one-shot function above rebuilds its lookup tables on every call.
-/// A caller folding several word-lists against the same scalar vector builds them once here, and
-/// reuses them across folds.
+/// Precomputes bytewise [Method of Four Russians] subset-sum tables once so a caller folding
+/// several word-lists against the same scalar vector reuses them across folds.
 ///
-/// The word axis has a folder of its own, built the same way.
+/// [Method of Four Russians]: <https://en.wikipedia.org/wiki/Method_of_Four_Russians>
 #[derive(Debug)]
 pub struct BitAxisFolder<F: BinaryField> {
 	/// The subset-sum tables built from the bit-index scalars, shared by every fold.
@@ -53,7 +55,8 @@ impl<F: BinaryField> BitAxisFolder<F> {
 
 	/// Folds `words`, mapping each word to the inner product of its bits with the scalar vector.
 	///
-	/// The one-shot function at the top of this module states the exact contract.
+	/// Returns a [`FieldBuffer`] of length `words.len().next_power_of_two()` (with missing high
+	/// words treated as zero, so trailing slots fold to zero).
 	pub fn fold<P, A>(&self, alloc: &A, words: &[Word]) -> FieldBuffer<P, A::Vec<P>>
 	where
 		P: PackedField<Scalar = F>,
@@ -210,15 +213,13 @@ impl<F: BinaryField> BitAxisFolder<F> {
 #[cfg(test)]
 mod tests {
 	use binius_alloc::GlobalAllocator;
-	use binius_field::{Field, PackedGhash2x128b, arch::OptimalPackedB128};
+	use binius_field::{Field, Ghash128b as B128, PackedGhash2x128b, arch::OptimalPackedB128};
 	use binius_math::test_utils::random_scalars;
 	use binius_utils::checked_arithmetics::log2_ceil_usize;
-	use binius_verifier::config::B128;
 	use proptest::prelude::*;
 	use rand::prelude::*;
 
 	use super::*;
-	use crate::fold_word::CHUNK_SIZE;
 
 	/// Contracts the bit axis, leaving one element per word.
 	///
@@ -251,7 +252,7 @@ mod tests {
 	/// The folds split their input into whole chunks and a short tail, so the interesting lengths
 	/// sit around those boundaries rather than at round powers of two.
 	fn any_n_words() -> impl Strategy<Value = usize> {
-		0..=4 * CHUNK_SIZE
+		0..=4 * Word::BITS
 	}
 
 	fn words_of(n: usize, seed: u64) -> Vec<Word> {
@@ -298,9 +299,8 @@ mod tests {
 	proptest! {
 		#[test]
 		fn bit_axis_fold_matches_the_definition(n_words in any_n_words(), seed: u64) {
-			// Every length, not just the powers of two the old fixture used. A non-power-of-two
-			// list exercises the tail element and the zero padding above it, which is the path
-			// the fixture never reached.
+			// Every length, not only powers of two. Non-power-of-two lengths exercise the tail
+			// element and the zero padding above it.
 			let words = words_of(n_words, seed);
 			let mut rng = StdRng::seed_from_u64(seed ^ 1);
 			let weights = random_scalars::<B128>(&mut rng, Word::BITS);

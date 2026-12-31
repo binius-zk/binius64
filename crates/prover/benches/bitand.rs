@@ -1,14 +1,15 @@
 // Copyright 2025 Irreducible Inc.
+// Copyright 2026 The Binius Developers
 use std::iter::repeat_with;
 
 use binius_alloc::{BufferPool, GlobalAllocator};
+use binius_compute_fast::BitAxisFolder;
 use binius_core::word::Word;
 use binius_field::{Field, Random};
 use binius_ip_prover::sumcheck::{common::MleCheckProver, quadratic_mlecheck_prover};
 use binius_math::{BinarySubspace, univariate::EvaluationDomain};
 use binius_prover::{
 	OptimalPackedB128,
-	fold_word::BitAxisFolder,
 	protocols::bitand::{
 		NTTLookup, sumcheck_round_messages::univariate_round_message_extension_domain,
 	},

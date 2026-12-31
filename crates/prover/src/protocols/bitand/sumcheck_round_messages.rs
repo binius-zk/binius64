@@ -301,6 +301,7 @@ mod test {
 	use std::iter::repeat_with;
 
 	use binius_alloc::GlobalAllocator;
+	use binius_compute_fast::BitAxisFolder;
 	use binius_field::{Field, Ghash128b as B128, Random};
 	use binius_math::{BinarySubspace, FieldBuffer, univariate::EvaluationDomain};
 	use binius_utils::checked_arithmetics::log2_ceil_usize;
@@ -308,7 +309,6 @@ mod test {
 	use rand::prelude::*;
 
 	use super::*;
-	use crate::fold_word::BitAxisFolder;
 
 	fn random_words(log_num_words: usize, mut rng: impl Rng) -> Vec<Word> {
 		repeat_with(|| Word(rng.random()))

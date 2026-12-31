@@ -5,6 +5,7 @@
 use std::array;
 
 use binius_alloc::{Allocator, VecLike};
+use binius_compute_fast::BitAxisFolder;
 use binius_core::word::Word;
 use binius_field::{
 	BinaryField, Divisible, PackedField, U2, U4, Underlier,
@@ -24,7 +25,6 @@ use binius_utils::rayon::{
 };
 
 use super::transpose_bits::transpose_bits;
-use crate::fold_word::BitAxisFolder;
 
 /// The one-bit multilinears of a word list, folded high to low.
 ///

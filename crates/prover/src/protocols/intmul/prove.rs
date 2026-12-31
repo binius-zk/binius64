@@ -4,6 +4,7 @@
 use std::{iter, marker::PhantomData};
 
 use binius_alloc::Allocator;
+use binius_compute_fast::BitAxisFolder;
 use binius_core::word::Word;
 use binius_field::{BinaryField, Divisible, PackedField};
 use binius_iop_prover::{
@@ -45,7 +46,7 @@ use super::{
 	switchover::BinarySwitchover,
 	witness::{Witness, limb_index},
 };
-use crate::fold_word::{BitAxisFolder, WordAxisFolder};
+use crate::fold_word::WordAxisFolder;
 
 /// Proves the integer multiplication (IntMul) reduction over the four operand columns.
 ///

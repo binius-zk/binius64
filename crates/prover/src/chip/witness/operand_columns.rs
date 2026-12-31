@@ -386,6 +386,7 @@ impl<'a> ValueWords<'a> {
 mod tests {
 	use assert_matches::assert_matches;
 	use binius_alloc::{BufferPool, GlobalAllocator};
+	use binius_compute_fast::BitAxisFolder;
 	use binius_core::constraint_system::{AndConstraint, Shift, ShiftVariant, ValueVec};
 	use binius_field::{PackedGhash1x128b, Rijndael8b as B8};
 	use binius_frontend::{Circuit, CircuitBuilder, Wire};
@@ -404,7 +405,7 @@ mod tests {
 	use proptest::prelude::*;
 
 	use super::*;
-	use crate::{fold_word::BitAxisFolder, protocols::bitand};
+	use crate::protocols::bitand;
 
 	/// A width-1 packed field keeps one scalar per element, so the SIMD sumcheck rounds stay
 	/// simple.

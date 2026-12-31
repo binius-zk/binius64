@@ -4,6 +4,7 @@
 use std::{cmp::max, iter};
 
 use binius_alloc::Allocator;
+use binius_compute_fast::BitAxisFolder;
 use binius_core::word::Word;
 use binius_field::{BinaryField, Field, PackedField, WideMul};
 use binius_ip::sumcheck::{RoundCoeffs, SumcheckOutput};
@@ -31,7 +32,6 @@ use super::{
 	claims::PreparedOperandClaims, key_collection::KeyCollection, phase_1::Phase1Output,
 	segment_words::SegmentWords,
 };
-use crate::fold_word::BitAxisFolder;
 
 /// Proves the second phase of the shift protocol reduction.
 ///
