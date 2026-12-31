@@ -1,7 +1,7 @@
 // Copyright 2025 Irreducible Inc.
 // Copyright 2026 The Binius Developers
 
-//! Contracting a word list against weights, along either of its two axes.
+//! Contracting a word list along its word axis against an equality tensor.
 //!
 //! A `&[Word]` list is a matrix over GF(2): row `i` is word `i`, and column `b` is bit position
 //! `b` across every word.
@@ -13,32 +13,20 @@
 //!     words[n]  b63 b62 ... b1 b0
 //! ```
 //!
-//! Every fold here contracts one axis of that matrix against one weight per position of it.
+//! [`WordAxisFolder`] contracts the word axis (the rows) against an equality tensor over the rows,
+//! leaving one field element per bit position ([`FoldedWord`]). It uses the [Method of Four
+//! Russians]: transpose each group of eight rows so one byte carries eight rows' bits at a single
+//! column, then index a precomputed 256-entry subset-sum table per byte. Building the folder is
+//! what costs, so a caller folding several lists against one point builds it once and reuses it.
 //!
-//! | contracts | weights | leaves |
-//! |---|---|---|
-//! | the bit axis, the columns | one per bit position | one element per word |
-//! | the word axis, the rows | an equality tensor over the rows | one element per bit position |
-//!
-//! Both use the [Method of Four Russians]: group eight weights, precompute all 256 of their subset
-//! sums, then let one byte of the matrix index eight positions' whole contribution at once.
-//!
-//! The two directions differ in one step. Folding the bit axis reads a byte of the word directly.
-//! Folding the word axis first transposes a group of eight rows, so that one byte carries eight
-//! rows' bits at a single column.
-//!
-//! Each axis is folded through a folder that owns its lookup tables. Building the folder is what
-//! costs, so a caller folding several lists against one point builds it once and reuses it.
+//! To contract the bit axis into one field element per word, see
+//! [`binius_compute_fast::BitAxisFolder`].
 //!
 //! [Method of Four Russians]: <https://en.wikipedia.org/wiki/Method_of_Four_Russians>
 
-mod bit_axis;
-mod lookup;
-mod output;
 mod word_axis;
 
 use binius_core::word::Word;
-pub use bit_axis::BitAxisFolder;
 pub use word_axis::WordAxisFolder;
 
 use crate::bit_matrix::WEIGHTS_PER_TABLE;

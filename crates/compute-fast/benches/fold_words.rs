@@ -1,9 +1,10 @@
 // Copyright 2026 The Binius Developers
 
-//! Benchmarks [`FastCompute::fold_words`], mirroring `binius-prover`'s `fold_words`.
+//! Benchmarks [`FastCompute::fold_words`].
 
 use std::hint::black_box;
 
+use binius_alloc::BufferPool;
 use binius_compute::Compute;
 use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
@@ -17,7 +18,8 @@ type P = OptimalPackedB128;
 
 fn bench_fold_words(c: &mut Criterion) {
 	let mut group = c.benchmark_group("fast_compute/fold_words");
-	let compute = FastCompute::<P>::new();
+	let pool = BufferPool::new();
+	let compute = FastCompute::<P, _>::with_allocator(&pool);
 	let mut rng = StdRng::seed_from_u64(0);
 	let weights: [F; Word::BITS] = random_scalars::<F>(&mut rng, Word::BITS)
 		.try_into()

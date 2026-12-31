@@ -3,6 +3,7 @@
 
 use binius_alloc::{BufferPool, GlobalAllocator};
 use binius_circuits::sha256::sha256_fixed;
+use binius_compute_fast::BitAxisFolder;
 use binius_core::{
 	ValueVec,
 	constraint_system::{ConstraintSystem, InoutSegment},
@@ -13,14 +14,11 @@ use binius_frontend::{CircuitBuilder, Wire};
 use binius_math::{
 	BinarySubspace, multilinear::eq::eq_ind_partial_eval, univariate::EvaluationDomain,
 };
-use binius_prover::{
-	fold_word::BitAxisFolder,
-	protocols::shift::{
-		self, KeyCollection, OperandClaims,
-		monster::shift_operator_table,
-		phase_1::{Phase1Output, SparseShiftRows},
-		phase_2::run_sumcheck,
-	},
+use binius_prover::protocols::shift::{
+	self, KeyCollection, OperandClaims,
+	monster::shift_operator_table,
+	phase_1::{Phase1Output, SparseShiftRows},
+	phase_2::run_sumcheck,
 };
 use binius_transcript::ProverTranscript;
 use binius_verifier::{

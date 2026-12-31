@@ -4,6 +4,7 @@
 use std::ops::Deref;
 
 use binius_alloc::Allocator;
+use binius_compute_fast::BitAxisFolder;
 use binius_core::word::Word;
 use binius_field::{BinaryField, PackedField, Rijndael8b as B8};
 use binius_ip_prover::sumcheck::{common::MleCheckProver, quadratic_mlecheck_prover};
@@ -13,7 +14,6 @@ use binius_verifier::{
 };
 
 use super::sumcheck_round_messages;
-use crate::fold_word::BitAxisFolder;
 
 /// Prover for the univariate-skip round of the AND constraint reduction.
 ///
@@ -183,6 +183,7 @@ mod test {
 	use std::{iter, iter::repeat_with};
 
 	use binius_alloc::GlobalAllocator;
+	use binius_compute_fast::BitAxisFolder;
 	use binius_core::word::Word;
 	use binius_field::{Rijndael8b, arch::OptimalPackedB128};
 	use binius_math::{
@@ -196,7 +197,7 @@ mod test {
 	};
 	use rand::prelude::*;
 
-	use crate::{fold_word::BitAxisFolder, protocols::bitand::prove};
+	use crate::protocols::bitand::prove;
 
 	fn random_words(log_num_words: usize, mut rng: impl Rng) -> Vec<Word> {
 		repeat_with(|| Word(rng.random()))

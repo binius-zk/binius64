@@ -5,6 +5,7 @@
 use std::iter;
 
 use binius_alloc::Allocator;
+use binius_compute_fast::BitAxisFolder;
 use binius_core::word::Word;
 use binius_field::{BinaryField, PackedField};
 use binius_ip_prover::channel::IPProverChannel;
@@ -18,10 +19,7 @@ use super::{
 	phase_2::run_sumcheck,
 	shift_ind::{ShiftChallengePoint, ShiftIndOutput, ShiftIndSumcheck},
 };
-use crate::{
-	chip::witness::{FoldedWitness, FoldedWord},
-	fold_word::BitAxisFolder,
-};
+use crate::chip::witness::{FoldedWitness, FoldedWord};
 
 /// Proves the batched shift-reduction, collapsing every operation's claims into one.
 ///

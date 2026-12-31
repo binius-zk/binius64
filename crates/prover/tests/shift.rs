@@ -5,6 +5,7 @@ use std::array;
 
 use binius_alloc::GlobalAllocator;
 use binius_circuits::{fixed_byte_vec::ByteVec, sha256::sha256_varlen};
+use binius_compute_fast::BitAxisFolder;
 use binius_core::{
 	constraint_system::{
 		AndConstraint, BmulConstraint, ConstraintSystem, ImulConstraint, InoutSegment, ValueVec,
@@ -20,10 +21,7 @@ use binius_math::{
 	multilinear::eq::eq_ind_partial_eval,
 	univariate::EvaluationDomain,
 };
-use binius_prover::{
-	fold_word::BitAxisFolder,
-	protocols::shift::{self, KeyCollection, OperandClaims},
-};
+use binius_prover::protocols::shift::{self, KeyCollection, OperandClaims};
 use binius_transcript::ProverTranscript;
 use binius_utils::checked_arithmetics::log2_ceil_usize;
 use binius_verifier::{
