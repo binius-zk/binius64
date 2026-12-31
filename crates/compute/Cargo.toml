@@ -1,0 +1,23 @@
+[package]
+name = "binius-compute"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+binius-core = { path = "../core" }
+binius-field = { path = "../field" }
+binius-ip = { path = "../ip" }
+binius-ip-prover = { path = "../ip-prover" }
+binius-math = { path = "../math" }
+binius-transcript = { path = "../transcript" }
+
+[dev-dependencies]
+binius-alloc = { path = "../alloc" }
+binius-math = { path = "../math", features = ["test-utils"] }
+either.workspace = true
+rand.workspace = true
+sha2.workspace = true
