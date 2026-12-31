@@ -352,7 +352,7 @@ fn bench_intmul_components(c: &mut Criterion) {
 	group.bench_function("product_tree", |bencher| {
 		bencher.iter_batched(
 			|| FieldBuffer::from_view_in(alloc, witness.b_leaves.as_view()),
-			|b_leaves| ProdcheckProver::<_, P>::new(Word::LOG_BITS, alloc, b_leaves),
+			|b_leaves| ProdcheckProver::<_, P>::new(Word::LOG_BITS, &compute, b_leaves),
 			BatchSize::SmallInput,
 		);
 	});

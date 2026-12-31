@@ -34,6 +34,7 @@
 use std::iter;
 
 use binius_alloc::Allocator;
+use binius_compute_fast::FastCompute;
 use binius_field::{Field, PackedField};
 use binius_ip::{fracaddcheck::FracAddEvalClaim, sumcheck::RoundCoeffs};
 use binius_math::{batch_invert::BatchInversion, multilinear::eq::eq_one_var};
@@ -159,9 +160,9 @@ where
 		self.trees.len()
 	}
 
-	/// The allocator every tree's layer buffers are drawn from.
-	pub(super) fn alloc(&self) -> &'a A {
-		self.trees[0].alloc
+	/// The compute backend every tree's layer buffers and layer provers are drawn from.
+	pub(super) fn compute(&self) -> &'a FastCompute<P, A> {
+		self.trees[0].compute
 	}
 
 	/// Consumes the spent batch.

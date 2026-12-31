@@ -3,6 +3,7 @@
 //! The materialized layers of a fractional-addition circuit, and the driver that proves them.
 
 use binius_alloc::{Allocator, VecLike};
+use binius_compute_fast::FastCompute;
 use binius_field::{Field, PackedField};
 use binius_ip::fracaddcheck::FracAddEvalClaim;
 use binius_math::{FieldBuffer, FieldVec, line::extrapolate_line};
@@ -24,8 +25,8 @@ use crate::{
 /// $$\frac{a_0}{b_0} + \frac{a_1}{b_1} = \frac{a_0b_1 + a_1b_0}{b_0b_1}$$
 pub struct FracAddCircuit<'a, A: Allocator, P: PackedField> {
 	layers: Vec<Fraction<FieldVec<P, A>>>,
-	/// Allocator the layer buffers are drawn from.
-	pub(crate) alloc: &'a A,
+	/// Compute backend the layer buffers and layer provers are drawn from.
+	pub(crate) compute: &'a FastCompute<P, A>,
 }
 
 impl<A: Allocator, P: PackedField> Clone for FracAddCircuit<'_, A, P>
@@ -35,7 +36,7 @@ where
 	fn clone(&self) -> Self {
 		Self {
 			layers: self.layers.clone(),
-			alloc: self.alloc,
+			compute: self.compute,
 		}
 	}
 }
@@ -53,15 +54,17 @@ where
 	///
 	/// # Arguments
 	/// * `k` - How many variables to reduce, one sibling fractional addition per step.
+	/// * `compute` - Compute backend backing the layer buffers and layer provers
 	/// * `witness` - The witness numerator/denominator layers
 	///
 	/// # Preconditions
 	/// * `witness.num.log_len() >= k`
 	pub fn build(
 		k: usize,
-		alloc: &'a A,
+		compute: &'a FastCompute<P, A>,
 		witness: Fraction<FieldVec<P, A>>,
 	) -> (Self, Fraction<FieldVec<P, A>>) {
+		let alloc = compute.alloc_ref();
 		let Fraction {
 			num: witness_num,
 			den: witness_den,
@@ -143,7 +146,7 @@ where
 		}
 
 		let sums = layers.pop().expect("layers has k+1 elements");
-		(Self { layers, alloc }, sums)
+		(Self { layers, compute }, sums)
 	}
 
 	/// Returns the number of remaining layers to prove.
@@ -169,7 +172,7 @@ where
 		// shares each between its halves, so the prover is self-contained with no up-front copy of
 		// the popped layer.
 		frac_add_mle::new_split_half(
-			self.alloc,
+			self.compute.alloc_ref(),
 			num,
 			den,
 			claim.point,
@@ -267,7 +270,6 @@ where
 mod tests {
 	use std::iter;
 
-	use binius_alloc::GlobalAllocator;
 	use binius_ip::fracaddcheck;
 	use binius_math::{
 		multilinear::evaluate::evaluate,
@@ -283,7 +285,7 @@ mod tests {
 
 	fn test_frac_add_check_prove_verify_helper<P: PackedField>(n: usize, k: usize) {
 		let mut rng = StdRng::seed_from_u64(0);
-		let alloc = GlobalAllocator;
+		let compute = FastCompute::<P>::new();
 
 		// 1. Create random witness with log_len = n + k
 		let witness_num = random_field_buffer::<P>(&mut rng, n + k);
@@ -292,7 +294,7 @@ mod tests {
 		// 2. Create prover (computes fractional-add layers)
 		let (prover, sums) = FracAddCircuit::build(
 			k,
-			&alloc,
+			&compute,
 			Fraction::new(witness_num.clone(), witness_den.clone()),
 		);
 
@@ -339,7 +341,7 @@ mod tests {
 
 	fn check_all_layers<P: PackedField>(n: usize, k: usize, seed: u64) {
 		let mut rng = StdRng::seed_from_u64(seed);
-		let alloc = GlobalAllocator;
+		let compute = FastCompute::<P>::new();
 
 		// Create random witness with log_len = n + k
 		let witness_num = random_field_buffer::<P>(&mut rng, n + k);
@@ -348,7 +350,7 @@ mod tests {
 		// Create prover (computes fractional-add layers)
 		let (prover, sums) = FracAddCircuit::build(
 			k,
-			&alloc,
+			&compute,
 			Fraction::new(witness_num.clone(), witness_den.clone()),
 		);
 

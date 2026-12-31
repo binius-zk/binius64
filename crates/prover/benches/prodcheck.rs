@@ -1,6 +1,7 @@
 // Copyright 2025-2026 The Binius Developers
 
 use binius_alloc::BufferPool;
+use binius_compute_fast::FastCompute;
 use binius_field::{FieldOps, arch::OptimalPackedB128};
 use binius_ip::prodcheck::MultilinearEvalClaim;
 use binius_ip_prover::prodcheck::ProdcheckProver;
@@ -30,11 +31,11 @@ fn bench_prodcheck_new(c: &mut Criterion) {
 			let witness_buffer = random_field_buffer::<P>(&mut rng, n_vars);
 
 			let pool = BufferPool::new();
-			let alloc = &pool;
+			let compute = FastCompute::<P, _>::with_allocator(&pool);
 
 			b.iter_batched(
-				|| FieldBuffer::from_view_in(&alloc, witness_buffer.as_view()),
-				|witness| ProdcheckProver::<_, P>::new(k, &alloc, witness),
+				|| FieldBuffer::from_view_in(compute.alloc_ref(), witness_buffer.as_view()),
+				|witness| ProdcheckProver::<_, P>::new(k, &compute, witness),
 				BatchSize::SmallInput,
 			);
 		});
@@ -56,13 +57,13 @@ fn bench_prodcheck_prove(c: &mut Criterion) {
 			let mut rng = rand::rng();
 			let witness_scalars = random_scalars::<F>(&mut rng, 1 << n_vars);
 			let pool = BufferPool::new();
-			let alloc = &pool;
+			let compute = FastCompute::<P, _>::with_allocator(&pool);
 
 			// Build the prover once, then clone it per iteration (untimed setup).
 			let (prover, products) = ProdcheckProver::new(
 				k,
-				&alloc,
-				FieldBuffer::<P, _>::from_values_in(&alloc, &witness_scalars),
+				&compute,
+				FieldBuffer::<P, _>::from_values_in(compute.alloc_ref(), &witness_scalars),
 			);
 			let products_eval = evaluate(&products, &[]);
 			let claim = MultilinearEvalClaim {

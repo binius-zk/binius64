@@ -107,8 +107,14 @@ where
 		.iter()
 		.map(FieldBuffer::as_view)
 		.collect::<Vec<_>>();
-	let output =
-		reduction::prove_reduction(alloc, gamma, &tables, numerators, &pushforward_slices, channel);
+	let output = reduction::prove_reduction(
+		compute,
+		gamma,
+		&tables,
+		numerators,
+		&pushforward_slices,
+		channel,
+	);
 
 	// Open each pushforward relation through the channel; a deferring channel (e.g. BaseFold)
 	// batches them with every other queued relation in `finish()`.
@@ -197,7 +203,7 @@ where
 		.map(FieldBuffer::as_view)
 		.collect::<Vec<_>>();
 	let output = reduction::prove_reduction_transparent(
-		alloc,
+		compute,
 		gamma,
 		&tables,
 		numerators,

@@ -181,13 +181,13 @@ where
 		let fixed_base_tree_scope =
 			tracing::debug_span!("Compute fixed-base prodcheck layers").entered();
 		let a_leaves = limb_leaves::<A, F, P>(alloc, &tables[..N_LIMBS], a);
-		let (a_prodcheck, a_root) = ProdcheckProver::new(LOG_N_LIMBS, alloc, a_leaves);
+		let (a_prodcheck, a_root) = ProdcheckProver::new(LOG_N_LIMBS, compute, a_leaves);
 
 		let c_lo_leaves = limb_leaves::<A, F, P>(alloc, &tables[..N_LIMBS], c_lo);
-		let (c_lo_prodcheck, c_lo_root) = ProdcheckProver::new(LOG_N_LIMBS, alloc, c_lo_leaves);
+		let (c_lo_prodcheck, c_lo_root) = ProdcheckProver::new(LOG_N_LIMBS, compute, c_lo_leaves);
 
 		let c_hi_leaves = limb_leaves::<A, F, P>(alloc, &tables[N_LIMBS..], c_hi);
-		let (c_hi_prodcheck, c_hi_root) = ProdcheckProver::new(LOG_N_LIMBS, alloc, c_hi_leaves);
+		let (c_hi_prodcheck, c_hi_root) = ProdcheckProver::new(LOG_N_LIMBS, compute, c_hi_leaves);
 		drop(fixed_base_tree_scope);
 
 		// Compute b_leaves as concatenated leaves for prodcheck; the variable base is the `a` root.
@@ -198,7 +198,7 @@ where
 		// afterwards, so the prover gets a clone.
 		let (b_prodcheck, b_root) = ProdcheckProver::new(
 			Word::LOG_BITS,
-			alloc,
+			compute,
 			FieldBuffer::from_view_in(alloc, b_leaves.as_view()),
 		);
 		drop(variable_base_tree_scope);

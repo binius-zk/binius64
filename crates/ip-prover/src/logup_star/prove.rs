@@ -5,6 +5,7 @@
 use std::iter;
 
 use binius_alloc::Allocator;
+use binius_compute_fast::FastCompute;
 use binius_field::{BinaryField, Divisible, PackedField};
 use binius_ip::{
 	fracaddcheck::FracAddEvalClaim,
@@ -68,6 +69,7 @@ pub struct TableLookup<'a, P: PackedField> {
 ///
 /// # Arguments
 ///
+/// * `compute` - The compute backend the witnesses and layer buffers are drawn from.
 /// * `tables` - The table multilinears `T_t`, each over its own `m_t` variables.
 /// * `lookers` - The looker columns and claims; each names the table it reads, evaluation points
 ///   may differ in length, looker `j`'s index column must have `2^n_j` entries, and every index
@@ -91,7 +93,7 @@ pub struct TableLookup<'a, P: PackedField> {
 /// table `t` is claimed at its first `m_t` coordinates.
 /// The caller verifies those claims, which is out of scope here.
 pub fn prove<'a, A, F, P>(
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 	gamma: F,
 	tables: impl IntoIterator<Item = TableLookup<'a, P>>,
 	channel: &mut impl IPProverChannel<F>,
@@ -108,7 +110,8 @@ where
 	//
 	//     gamma^i * eq_{r_i} = that table's scaled numerators
 	//     Y = sum_i gamma^i * (I_i)_* eq_{r_i}     that table's pushforward
-	let (numerators, pushforwards) = witness::combined_lookers::<A, F, P>(alloc, gamma, &tables);
+	let (numerators, pushforwards) =
+		witness::combined_lookers::<A, F, P>(compute.alloc_ref(), gamma, &tables);
 
 	// The self-contained prover commits nothing.
 	// It runs the reduction over the witnesses directly.
@@ -116,7 +119,7 @@ where
 		.iter()
 		.map(FieldBuffer::as_view)
 		.collect::<Vec<_>>();
-	prove_reduction(alloc, gamma, &tables, numerators, &pushforward_slices, channel)
+	prove_reduction(compute, gamma, &tables, numerators, &pushforward_slices, channel)
 }
 
 /// Prove a logUp* reduction over transparent tables, leaving the table side open.
@@ -134,7 +137,7 @@ where
 ///
 /// The preconditions of [`prove`].
 pub fn prove_transparent<'a, A, F, P>(
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 	gamma: F,
 	tables: impl IntoIterator<Item = TableLookup<'a, P>>,
 	channel: &mut impl IPProverChannel<F>,
@@ -145,12 +148,13 @@ where
 	P: PackedField<Scalar = F> + 'a,
 {
 	let tables = tables.into_iter().collect::<Vec<_>>();
-	let (numerators, pushforwards) = witness::combined_lookers::<A, F, P>(alloc, gamma, &tables);
+	let (numerators, pushforwards) =
+		witness::combined_lookers::<A, F, P>(compute.alloc_ref(), gamma, &tables);
 	let pushforward_slices = pushforwards
 		.iter()
 		.map(FieldBuffer::as_view)
 		.collect::<Vec<_>>();
-	prove_reduction_transparent(alloc, gamma, &tables, numerators, &pushforward_slices, channel)
+	prove_reduction_transparent(compute, gamma, &tables, numerators, &pushforward_slices, channel)
 }
 
 /// Run the logUp* reduction over the pre-built witnesses `numerators` and pushforwards `Y_t`.
@@ -161,6 +165,7 @@ where
 ///
 /// # Arguments
 ///
+/// * `compute` - The compute backend the witnesses and layer buffers are drawn from.
 /// * `tables` - One [`TableLookup`] per table, each carrying its batching challenge, its
 ///   multilinear, and its lookers.
 /// * `numerators` - The gamma-scaled numerators `gamma^i * eq_{r_i}`, grouped per table in the same
@@ -183,7 +188,7 @@ where
 	fields(n_tables = tables.len())
 )]
 pub fn prove_reduction<A, F, P>(
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 	gamma: F,
 	tables: &[TableLookup<'_, P>],
 	numerators: Vec<Vec<FieldVec<P, A>>>,
@@ -198,7 +203,7 @@ where
 	let LogupTransparentOutput {
 		index_eval_point,
 		tables: open_tables,
-	} = prove_reduction_transparent(alloc, gamma, tables, numerators, pushforwards, channel);
+	} = prove_reduction_transparent(compute, gamma, tables, numerators, pushforwards, channel);
 
 	// Reduce every table's leaf claim on Y_t and its product claim <T_t, Y_t> = e_t to one shared
 	// evaluation point.
@@ -214,7 +219,7 @@ where
 		table_eval_point,
 		table_eval_claims,
 		pushforward_eval_claims,
-	} = prove_pushforward(alloc, table_witnesses, channel);
+	} = prove_pushforward(compute, table_witnesses, channel);
 
 	LogupOutput {
 		table_eval_point,
@@ -249,7 +254,7 @@ where
 	fields(n_tables = tables.len())
 )]
 pub fn prove_reduction_transparent<A, F, P>(
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 	gamma: F,
 	tables: &[TableLookup<'_, P>],
 	numerators: Vec<Vec<FieldVec<P, A>>>,
@@ -261,6 +266,7 @@ where
 	F: BinaryField<Underlier: Divisible<u64>>,
 	P: PackedField<Scalar = F>,
 {
+	let alloc = compute.alloc_ref();
 	assert!(!tables.is_empty(), "at least one table is required");
 	// Each table-side GKR circuit needs at least one variable to split on.
 	assert!(
@@ -305,7 +311,7 @@ where
 			// Lookers may differ in length, so each circuit is built at its own depth.
 			let (prover, root) = FracAddCircuit::build(
 				looker.eval_point.len(),
-				alloc,
+				compute,
 				Fraction::new(numerator, den),
 			);
 			(prover, root.as_ref().map(|buffer| buffer.get(0)))
@@ -320,7 +326,7 @@ where
 		// the table circuit's leaf layer, which it folds in place, is a clone drawn from `alloc`.
 		let (table_prover, table_root) = FracAddCircuit::build(
 			table.log_len(),
-			alloc,
+			compute,
 			Fraction::new(FieldBuffer::from_view_in(alloc, pushforward.as_view()), table_den),
 		);
 		provers.push(table_prover);
@@ -334,7 +340,7 @@ where
 	//     sum_j num_j / den_j  -  sum_t num_t / den_t
 	//
 	// which is zero exactly when the logUp identities hold.
-	let (top_prover, top_root) = FracAddCircuit::build(k, alloc, {
+	let (top_prover, top_root) = FracAddCircuit::build(k, compute, {
 		let (mut root_nums, mut root_dens): (Vec<_>, Vec<_>) =
 			roots.iter().map(|&root| (root.num, root.den)).unzip();
 		// The slots past the last instance hold the zero fraction, which the sum ignores.
@@ -628,7 +634,7 @@ mod tests {
 	/// `spec` gives one `(table_n_vars, [looker_n_vars])` per table, so one helper covers the
 	/// single-table, multi-looker, unequal-length and multi-table shapes alike.
 	fn check_round_trip(spec: &[(usize, Vec<usize>)], seed: u64) {
-		let alloc = GlobalAllocator;
+		let compute = FastCompute::<P>::new();
 		let tables = random_instance(spec, seed);
 		let shape = format!("{spec:?}");
 
@@ -637,7 +643,7 @@ mod tests {
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 		let gamma = IPProverChannel::<F>::sample(&mut prover_transcript);
 		let prover_out = prove::<GlobalAllocator, F, P>(
-			&alloc,
+			&compute,
 			gamma,
 			prover_tables(&tables),
 			&mut prover_transcript,
@@ -684,14 +690,14 @@ mod tests {
 
 	/// Round-trip the transparent-table variant and check both open claims on every pushforward.
 	fn check_transparent_round_trip(spec: &[(usize, Vec<usize>)], seed: u64) {
-		let alloc = GlobalAllocator;
+		let compute = FastCompute::<P>::new();
 		let tables = random_instance(spec, seed);
 		let shape = format!("{spec:?}");
 
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 		let gamma = IPProverChannel::<F>::sample(&mut prover_transcript);
 		let prover_out = prove_transparent::<GlobalAllocator, F, P>(
-			&alloc,
+			&compute,
 			gamma,
 			prover_tables(&tables),
 			&mut prover_transcript,
@@ -827,7 +833,7 @@ mod tests {
 	fn test_transparent_reduction_leaves_the_product_claim_unchecked() {
 		// The transparent reduction never reads a table, so it cannot catch a wrong looked-up
 		// evaluation: only the caller's opening of <T, Y> = e binds it. This pins that contract.
-		let alloc = GlobalAllocator;
+		let compute = FastCompute::<P>::new();
 		let tables = random_instance(&[(3, vec![5])], 3);
 		let table = &tables[0];
 		let looker = &table.lookers[0];
@@ -836,7 +842,7 @@ mod tests {
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 		let gamma = IPProverChannel::<F>::sample(&mut prover_transcript);
 		prove_transparent::<GlobalAllocator, F, P>(
-			&alloc,
+			&compute,
 			gamma,
 			[TableLookup {
 				table: table.values.as_view(),
@@ -875,7 +881,7 @@ mod tests {
 
 	#[test]
 	fn test_verifier_rejects_wrong_eval_claim() {
-		let alloc = GlobalAllocator;
+		let compute = FastCompute::<P>::new();
 		let tables = random_instance(&[(3, vec![5])], 3);
 		let table = &tables[0];
 		let looker = &table.lookers[0];
@@ -885,7 +891,7 @@ mod tests {
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 		let gamma = IPProverChannel::<F>::sample(&mut prover_transcript);
 		prove::<GlobalAllocator, F, P>(
-			&alloc,
+			&compute,
 			gamma,
 			[TableLookup {
 				table: table.values.as_view(),
@@ -919,7 +925,7 @@ mod tests {
 	fn test_verifier_rejects_lookup_against_the_wrong_table() {
 		// The prover reads table 0's values but files the looker under table 1. Each table has its
 		// own logUp challenge, so the two fractions cannot cancel in the root sum.
-		let alloc = GlobalAllocator;
+		let compute = FastCompute::<P>::new();
 		let tables = random_instance(&[(3, vec![4]), (3, vec![4])], 31);
 		let looker = &tables[0].lookers[0];
 
@@ -927,7 +933,7 @@ mod tests {
 		let gamma = IPProverChannel::<F>::sample(&mut prover_transcript);
 		// Table 1 gets table 0's honest looker; its own values differ, so the claim is false there.
 		prove::<GlobalAllocator, F, P>(
-			&alloc,
+			&compute,
 			gamma,
 			[
 				TableLookup {
@@ -979,14 +985,14 @@ mod tests {
 	#[should_panic(expected = "every table must have at least one variable")]
 	fn test_zero_variable_table_panics() {
 		let mut rng = StdRng::seed_from_u64(0);
-		let alloc = GlobalAllocator;
+		let compute = FastCompute::<P>::new();
 
 		// A zero-variable table has a single entry and no variable for the GKR to split on.
 		let table = random_field_buffer::<P>(&mut rng, 0);
 		let mut transcript = ProverTranscript::new(StdChallenger::default());
 		let gamma = IPProverChannel::<F>::sample(&mut transcript);
 		let _ = prove::<GlobalAllocator, F, P>(
-			&alloc,
+			&compute,
 			gamma,
 			[TableLookup {
 				table: table.as_view(),
@@ -1004,14 +1010,14 @@ mod tests {
 	#[should_panic(expected = "every table must have at least one looker")]
 	fn test_table_without_lookers_panics() {
 		let mut rng = StdRng::seed_from_u64(0);
-		let alloc = GlobalAllocator;
+		let compute = FastCompute::<P>::new();
 
 		// A table nothing reads has no claim to prove, so it does not belong in the batch.
 		let table = random_field_buffer::<P>(&mut rng, 3);
 		let mut transcript = ProverTranscript::new(StdChallenger::default());
 		let gamma = IPProverChannel::<F>::sample(&mut transcript);
 		let _ = prove::<GlobalAllocator, F, P>(
-			&alloc,
+			&compute,
 			gamma,
 			[TableLookup {
 				table: table.as_view(),
@@ -1025,7 +1031,7 @@ mod tests {
 	#[should_panic(expected = "index column has 3 entries but 16 were expected for 4 variables")]
 	fn test_rejects_index_length_mismatch() {
 		let mut rng = StdRng::seed_from_u64(0);
-		let alloc = GlobalAllocator;
+		let compute = FastCompute::<P>::new();
 		let table = random_field_buffer::<P>(&mut rng, 3);
 		let eval_point = random_scalars::<F>(&mut rng, 4);
 		let mut transcript = ProverTranscript::new(StdChallenger::default());
@@ -1033,7 +1039,7 @@ mod tests {
 
 		// eval_point has 4 coordinates, so the index column must have 2^4 = 16 entries, not 3.
 		let _ = prove::<GlobalAllocator, F, P>(
-			&alloc,
+			&compute,
 			gamma,
 			[TableLookup {
 				table: table.as_view(),
@@ -1051,7 +1057,7 @@ mod tests {
 	#[should_panic(expected = "every index entry must be less than the size of the table")]
 	fn test_out_of_range_index_panics() {
 		let mut rng = StdRng::seed_from_u64(0);
-		let alloc = GlobalAllocator;
+		let compute = FastCompute::<P>::new();
 		let table = random_field_buffer::<P>(&mut rng, 2);
 		let eval_point = random_scalars::<F>(&mut rng, 1);
 		let mut transcript = ProverTranscript::new(StdChallenger::default());
@@ -1068,7 +1074,7 @@ mod tests {
 		// The scatter that builds the pushforward writes into one slot per table position.
 		// So the row is rejected whether or not assertions are compiled in.
 		let _ = prove::<GlobalAllocator, F, P>(
-			&alloc,
+			&compute,
 			gamma,
 			[TableLookup {
 				table: table.as_view(),
