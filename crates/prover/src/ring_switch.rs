@@ -4,6 +4,7 @@
 use std::{array, iter, mem::MaybeUninit, ops::Deref};
 
 use binius_alloc::{Allocator, VecLike};
+use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{
 	ExtensionField, PackedField,
@@ -307,7 +308,7 @@ pub struct RingSwitchOutput<A: Allocator, P: PackedField> {
 ///
 /// ## Arguments
 ///
-/// * `alloc` - the allocator the ring-switching equality indicator is drawn from
+/// * `compute` - the compute backend the ring-switching equality indicator is drawn from
 /// * `packed_witness` - the packed witness buffer (B1 polynomial packed into P elements), zero at
 ///   and above `n_pack`
 /// * `n_pack` - the oracle's length; the indicator vanishes above it
@@ -324,7 +325,7 @@ pub struct RingSwitchOutput<A: Allocator, P: PackedField> {
 ///   log of the extension degree of B128 over B1 (= 7)
 /// * `n_pack <= 2^packed_witness.log_len()`
 pub fn prove<A, P, Channel>(
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 	packed_witness: FieldSlice<'_, P>,
 	n_pack: usize,
 	eval_point: &[B128],
@@ -371,7 +372,13 @@ where
 	// truncated tensor.
 	let rs_eq_ind =
 		tracing::debug_span!("Compute ring-switching equality indicator").in_scope(|| {
-			rs_eq_ind_from_factors::<A, P>(alloc, n_pack, &eq_lo, &eq_hi, &eq_r_double_prime)
+			rs_eq_ind_from_factors::<A, P>(
+				compute.alloc_ref(),
+				n_pack,
+				&eq_lo,
+				&eq_hi,
+				&eq_r_double_prime,
+			)
 		});
 
 	RingSwitchOutput {
@@ -395,7 +402,7 @@ where
 ///
 /// ## Arguments
 ///
-/// * `alloc` - the allocator the packed segment and the indicator are drawn from
+/// * `compute` - the compute backend the packed segment and the indicator are drawn from
 /// * `public_words` - the public segment, unpadded
 /// * `r_j` - the bit-index challenges
 /// * `r_y` - the word-index challenges, of which the segment spans the low ones
@@ -405,7 +412,7 @@ where
 ///
 /// * `r_y` must have at least as many coordinates as the packed segment spans words
 pub fn prove_public_eval<A, P, Channel>(
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 	public_words: &[Word],
 	r_j: &[B128],
 	r_y: &[B128],
@@ -422,17 +429,23 @@ pub fn prove_public_eval<A, P, Channel>(
 
 	channel.send_one(evaluate_words_mle::<B128, B128>(public_words, r_j, r_y_public));
 
-	let packed = pack_witness::<P, _>(alloc, log_public_elems, public_words)
+	let packed = pack_witness::<P, _>(compute.alloc_ref(), log_public_elems, public_words)
 		.expect("the element count is derived from the words being packed");
 	let RingSwitchOutput {
 		rs_eq_ind,
 		sumcheck_claim,
-	} = prove(alloc, packed.as_view(), 1 << log_public_elems, &[r_j, r_y_public].concat(), channel);
+	} = prove(
+		compute,
+		packed.as_view(),
+		1 << log_public_elems,
+		&[r_j, r_y_public].concat(),
+		channel,
+	);
 
 	// The reduced claim is the sum of the two multilinears' product over the hypercube, which is
 	// what the trace's opening hands to BaseFold. Here it is discharged by the sumcheck alone: the
 	// final evaluations need no message, since the verifier computes both itself.
-	let prover = bivariate_product_prover(alloc, [packed, rs_eq_ind], sumcheck_claim);
+	let prover = bivariate_product_prover(compute.alloc_ref(), [packed, rs_eq_ind], sumcheck_claim);
 	prove_single(prover, channel);
 }
 
@@ -700,11 +713,12 @@ mod test {
 			.sum::<F>()
 			* surplus.iter().map(|&r| F::ONE - r).product::<F>();
 
+		let compute = FastCompute::<P>::new();
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 		let RingSwitchOutput {
 			rs_eq_ind,
 			sumcheck_claim,
-		} = prove(&GlobalAllocator, witness.as_view(), n_pack, &eval_point, &mut prover_transcript);
+		} = prove(&compute, witness.as_view(), n_pack, &eval_point, &mut prover_transcript);
 
 		let mut verifier_transcript = prover_transcript.into_verifier();
 		let RingSwitchVerifyOutput {

@@ -7,6 +7,7 @@
 use std::{iter, marker::PhantomData};
 
 use binius_alloc::{Allocator, BufferPool};
+use binius_compute_fast::FastCompute;
 use binius_core::{
 	Word,
 	constraint_system::{InoutSegment, m4::WitnessM4},
@@ -160,7 +161,7 @@ impl IOPProver {
 		&self,
 		witness: &WitnessM4,
 		channel: &mut Channel,
-		alloc: &A,
+		compute: &FastCompute<P, A>,
 	) -> Result<(), Error>
 	where
 		P: PackedField<Scalar = B128>,
@@ -175,9 +176,10 @@ impl IOPProver {
 			"the witness must hold one table per chip of the system this prover was built for"
 		);
 
-		self.main.prove::<_, P, _>(&witness.main, channel, alloc)?;
+		self.main
+			.prove::<_, P, _>(&witness.main, channel, compute)?;
 		for (prover, table) in iter::zip(&self.chips, &witness.tables) {
-			prover.prove_chip::<P, _, _, _>(table, channel, alloc);
+			prover.prove_chip::<P, _, _, _>(table, channel, compute);
 		}
 		Ok(())
 	}
@@ -293,14 +295,16 @@ where
 
 		// Working buffers for this proof are drawn from the prover's pool, recycling blocks freed
 		// by earlier proofs. The channel commits its Merkle trees out of the same pool.
-		let alloc = &self.pool;
+		let compute = FastCompute::<P, _>::with_allocator(&self.pool);
 		// A composite proof is transparent: every oracle is committed without a mask, so the
 		// channel draws no randomness.
 		let mut channel = self
 			.basefold_compiler
-			.create_channel_without_zk_from_transcript::<H, Challenger_, _, _>(transcript, alloc);
+			.create_channel_without_zk_from_transcript::<H, Challenger_, _, _>(
+				transcript, &compute,
+			);
 		self.iop_prover
-			.prove::<P, _, _>(witness, &mut channel, &alloc)?;
+			.prove::<P, _, _>(witness, &mut channel, &compute)?;
 
 		let _scope = tracing::debug_span!("PCS opening").entered();
 		channel.finish();

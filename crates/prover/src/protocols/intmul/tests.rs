@@ -2,7 +2,7 @@
 // Copyright 2026 The Binius Developers
 
 use binius_alloc::GlobalAllocator;
-use binius_compute_fast::BitAxisFolder;
+use binius_compute_fast::{BitAxisFolder, FastCompute};
 use binius_core::word::Word;
 use binius_field::{Ghash128b, PackedGhash2x128b, Random};
 use binius_iop::channel::{OracleSpec, naive::NaiveVerifierChannel};
@@ -71,8 +71,8 @@ fn prove_and_verify() {
 	const LOG_EXPONENTS: usize = 5;
 	let (a, b, c_lo, c_hi) = random_products(&mut rng, 1 << LOG_EXPONENTS);
 
-	let alloc = GlobalAllocator;
-	let witness = Witness::<_, P>::new(&alloc, &a, &b, &c_lo, &c_hi).unwrap();
+	let compute = FastCompute::<P>::new();
+	let witness = Witness::<_, P>::new(&compute, &a, &b, &c_lo, &c_hi).unwrap();
 
 	// The one oracle in the protocol is the logup* pushforward, over the table variables.
 	let oracle_specs = [OracleSpec::new(1 << LIMB_BITS)];
@@ -81,7 +81,7 @@ fn prove_and_verify() {
 	let mut prover_transcript = ProverTranscript::<StdChallenger>::default();
 	let mut prover_channel =
 		NaiveProverChannel::<F, _>::new(&mut prover_transcript, oracle_specs.to_vec());
-	let mut prover = IntMulProver::new(&mut prover_channel, &alloc);
+	let mut prover = IntMulProver::new(&mut prover_channel, &compute);
 	let prove_output = prover.prove(witness);
 	prover_channel.finish();
 
@@ -152,12 +152,13 @@ fn unpadded_columns_prove_identically_to_padded_ones() {
 		let (a_pad, b_pad, c_lo_pad, c_hi_pad) = (pad(&a), pad(&b), pad(&c_lo), pad(&c_hi));
 
 		// One proof per shape, each on a fresh transcript over the same challenger seed.
+		let compute = FastCompute::<P>::new();
 		let run = |columns: [&[Word]; 4]| {
 			let oracle_specs = [OracleSpec::new(1 << LIMB_BITS)];
 			let mut transcript = ProverTranscript::<StdChallenger>::default();
 			let mut channel =
 				NaiveProverChannel::<F, _>::new(&mut transcript, oracle_specs.to_vec());
-			let output = prove::<_, F, P, _>(columns, &mut channel, &GlobalAllocator)
+			let output = prove::<_, F, P, _>(columns, &mut channel, &compute)
 				.expect("the four columns have equal length");
 			channel.finish();
 			(output, transcript.finalize())

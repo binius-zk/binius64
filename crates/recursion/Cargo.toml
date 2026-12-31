@@ -24,6 +24,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 binius-alloc = { path = "../alloc" }
+binius-compute-fast = { path = "../compute-fast" }
 binius-iop-prover = { path = "../iop-prover" }
 binius-ip-prover = { path = "../ip-prover" }
 binius-math = { path = "../math", features = ["test-utils"] }

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use binius_alloc::GlobalAllocator;
+use binius_compute_fast::FastCompute;
 use binius_field::{Field, Ghash128b as B128, Random, arch::OptimalPackedB128};
 use binius_hash::StdHashSuite;
 use binius_iop::{
@@ -200,17 +201,18 @@ fn test_zk_wrapped_prove_verify() {
 	// Observe inner public input on the transcript (Fiat-Shamir).
 	prover_transcript.observe().write_slice(&public);
 
+	let compute = FastCompute::<OptimalPackedB128>::new();
 	let basefold_channel = zk_basefold_prover
 		.create_channel_from_transcript::<StdHashSuite, StdChallenger, _, _>(
 			&mut prover_transcript,
 			&mut rng,
-			GlobalAllocator,
+			&compute,
 		);
 	let mut wrapped_prover_channel = ZKWrappedProverChannel::new(
 		basefold_channel,
 		&outer_iop_prover,
 		Arc::clone(&outer_layout),
-		&GlobalAllocator,
+		&compute,
 		&mut rng,
 		{
 			let inner_iop_verifier = &inner_iop_verifier;
@@ -239,7 +241,7 @@ fn test_zk_wrapped_prove_verify() {
 			&inner_witness,
 			&mut rng,
 			&mut recorder,
-			&GlobalAllocator,
+			&compute,
 		);
 	inner_iop_prover
 		.prove::<OptimalPackedB128, _, _>(
@@ -248,7 +250,7 @@ fn test_zk_wrapped_prove_verify() {
 			inner_precommit_packed.as_view(),
 			&mut rng,
 			&mut recorder,
-			&GlobalAllocator,
+			&compute,
 		)
 		.expect("inner prove failed");
 	let targets = recorder.targets;

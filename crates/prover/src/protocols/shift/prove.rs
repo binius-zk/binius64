@@ -2,6 +2,7 @@
 // Copyright 2026 The Binius Developers
 
 use binius_alloc::Allocator;
+use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{BinaryField, PackedField};
 use binius_ip_prover::channel::IPProverChannel;
@@ -36,7 +37,7 @@ use super::{
 /// - `claims`: the operand evaluation claims, all at one constraint point.
 /// - `domain_subspace`: the univariate evaluation domain.
 /// - `channel`: the prover channel the interactive rounds run over.
-/// - `alloc`: the allocator the intermediate buffers are drawn from.
+/// - `compute`: the compute backend the intermediate buffers are drawn from.
 ///
 /// # Returns
 ///
@@ -49,7 +50,7 @@ pub fn prove<F, P, Channel, A>(
 	claims: OperandClaims<F>,
 	domain_subspace: &BinarySubspace<F>,
 	channel: &mut Channel,
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 ) -> ShiftOutput<F>
 where
 	F: BinaryField,
@@ -83,7 +84,7 @@ where
 		&prepared,
 		oblong_weights.as_ref(),
 		channel,
-		alloc,
+		compute,
 	);
 
 	// Phases 2 and 3 bind the two bit indices the shift indicators chain through.
@@ -91,25 +92,25 @@ where
 	//
 	// Phase 2 runs against phase 1's leftover weights, carrying its evaluation as a constant.
 	let inner = ShiftIndSumcheck::<P, _>::new(
-		alloc,
+		compute.alloc_ref(),
 		&phase_1_output.psi,
 		&ShiftChallengePoint::new(&phase_1_output.r_j, &phase_1_output.inner),
 		phase_1_output.g_eval,
 	);
 	debug_assert_eq!(inner.beta(), phase_1_output.gamma);
-	let inner_output = inner.prove(channel, alloc);
+	let inner_output = inner.prove(channel, compute);
 
 	// Phase 3 runs against the reduction's first-factor weights, carrying what phase 2 fixed.
 	// Its own weights evaluate to a factor the verifier recomputes independently.
 	// So no division is needed between phases.
 	let outer = ShiftIndSumcheck::<P, _>::new(
-		alloc,
+		compute.alloc_ref(),
 		oblong_weights.as_ref(),
 		&ShiftChallengePoint::new(&inner_output.point, &phase_1_output.outer),
 		inner_output.ind_eval * phase_1_output.g_eval,
 	);
 	debug_assert_eq!(outer.beta(), inner_output.eval);
-	let outer_output = outer.prove(channel, alloc);
+	let outer_output = outer.prove(channel, compute);
 
 	// Phase 4 reduces to the final challenges and witness evaluation.
 	// It runs against the constraint-matrix multilinear, scaled by the three factors above.
@@ -121,6 +122,6 @@ where
 		outer_output.weights_eval * outer_output.ind_eval * inner_output.ind_eval,
 		outer_output.eval,
 		channel,
-		alloc,
+		compute,
 	)
 }

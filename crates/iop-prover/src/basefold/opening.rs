@@ -6,6 +6,7 @@
 use std::ops::Deref;
 
 use binius_alloc::Allocator;
+use binius_compute_fast::FastCompute;
 use binius_field::{BinaryField, PackedField};
 use binius_ip_prover::sumcheck::{bivariate_product_prover, common::SumcheckProver};
 use binius_math::{bit_reverse::bit_reverse_packed, ntt::AdditiveNTT};
@@ -52,6 +53,7 @@ use crate::{
 ///   n_vars`, where `n_inner` is 1 with a `batch_challenge` and 0 without
 /// * `channel` - the Merkle channel carrying all prover interaction: round coefficients,
 ///   challenges, commitments, and query openings
+/// * `compute` - the compute backend backing the opening sumcheck
 ///
 /// The final FRI value equals `G` at the final point.
 /// The verifier asserts that it matches the final sumcheck value when it runs the matching opening.
@@ -60,7 +62,7 @@ pub fn prove_sumcheck_basefold<A, F, P, NTT, Channel, Data>(
 	batch_challenge: Option<F>,
 	mut fri_folder: FRIFoldProver<'_, F, P, NTT, Channel::Commitment, Data>,
 	channel: &mut Channel,
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 ) where
 	A: Allocator,
 	F: BinaryField,
@@ -110,7 +112,7 @@ pub fn prove_sumcheck_basefold<A, F, P, NTT, Channel, Data>(
 		..
 	} = merged;
 
-	let mut sumcheck = bivariate_product_prover(alloc, [message, transparent], claim);
+	let mut sumcheck = bivariate_product_prover(compute.alloc_ref(), [message, transparent], claim);
 	for _ in 0..n_vars {
 		let round_coeffs = sumcheck
 			.execute()

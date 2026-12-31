@@ -1,6 +1,7 @@
 // Copyright 2025-2026 The Binius Developers
 
 use binius_alloc::BufferPool;
+use binius_compute_fast::FastCompute;
 use binius_field::{FieldOps, arch::OptimalPackedB128};
 use binius_ip::fracaddcheck::FracAddEvalClaim;
 use binius_ip_prover::fracaddcheck::{FracAddCircuit, fraction::Fraction};
@@ -31,19 +32,19 @@ fn bench_fracaddcheck_build(c: &mut Criterion) {
 			let den_buffer = random_field_buffer::<P>(&mut rng, n_vars);
 
 			let pool = BufferPool::new();
-			let alloc = &pool;
+			let compute = FastCompute::<P, _>::with_allocator(&pool);
 
 			b.iter_batched(
 				|| {
 					(
-						FieldBuffer::from_view_in(&alloc, num_buffer.as_view()),
-						FieldBuffer::from_view_in(&alloc, den_buffer.as_view()),
+						FieldBuffer::from_view_in(compute.alloc_ref(), num_buffer.as_view()),
+						FieldBuffer::from_view_in(compute.alloc_ref(), den_buffer.as_view()),
 					)
 				},
 				|(witness_num, witness_den)| {
 					FracAddCircuit::<_, P>::build(
 						k,
-						&alloc,
+						&compute,
 						Fraction::new(witness_num, witness_den),
 					)
 				},
@@ -69,15 +70,15 @@ fn bench_fracaddcheck_prove(c: &mut Criterion) {
 			let num_scalars = random_scalars::<F>(&mut rng, 1 << n_vars);
 			let den_scalars = random_scalars::<F>(&mut rng, 1 << n_vars);
 			let pool = BufferPool::new();
-			let alloc = &pool;
+			let compute = FastCompute::<P, _>::with_allocator(&pool);
 
 			// Build the prover once, then clone it per iteration (untimed setup).
 			let (prover, sums) = FracAddCircuit::build(
 				k,
-				&alloc,
+				&compute,
 				Fraction::new(
-					FieldBuffer::<P, _>::from_values_in(&alloc, &num_scalars),
-					FieldBuffer::<P, _>::from_values_in(&alloc, &den_scalars),
+					FieldBuffer::<P, _>::from_values_in(compute.alloc_ref(), &num_scalars),
+					FieldBuffer::<P, _>::from_values_in(compute.alloc_ref(), &den_scalars),
 				),
 			);
 			let sum_num_eval = evaluate(&sums.num, &[]);

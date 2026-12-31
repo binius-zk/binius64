@@ -17,6 +17,7 @@ use std::{
 };
 
 use binius_alloc::Allocator;
+use binius_compute_fast::FastCompute;
 use binius_field::{BinaryField, PackedField};
 use binius_iop::channel::OracleSpec;
 use binius_iop_prover::{
@@ -52,9 +53,9 @@ where
 {
 	inner_channel: BaseFoldProverChannel<'a, P::Scalar, P, NTT, Channel, A>,
 	outer_prover: &'a IOPProver<P::Scalar>,
-	/// Allocator for the outer proof's working buffers, borrowed from the owning prover so it
-	/// outlives this per-proof channel. Used in [`Self::finish`].
-	alloc: &'a A,
+	/// Compute backend for the outer proof's working buffers, borrowed from the owning prover so
+	/// it outlives this per-proof channel. Used in [`Self::finish`].
+	compute: &'a FastCompute<P, A>,
 	outer_layout: Arc<WitnessLayout<P::Scalar>>,
 	replay_fn: ReplayFn,
 	keys: Vec<P::Scalar>,
@@ -98,7 +99,8 @@ where
 	///   proofs
 	/// * `outer_prover` - The IOP prover for the outer (wrapper) constraint system
 	/// * `outer_layout` - The witness layout for the outer constraint system
-	/// * `alloc` - Allocator for the outer proof's working buffers, borrowed from the owning prover
+	/// * `compute` - Compute backend for the outer proof's working buffers, borrowed from the
+	///   owning prover
 	/// * `rng` - RNG used to generate the random precommit buffer (the future OTP key)
 	/// * `replay_fn` - Closure called during [`finish`](Self::finish) with a [`ReplayChannel`] to
 	///   replay the inner verification and fill the outer witness
@@ -106,7 +108,7 @@ where
 		mut inner_channel: BaseFoldProverChannel<'a, F, P, NTT, Channel, A>,
 		outer_prover: &'a IOPProver<F>,
 		outer_layout: Arc<WitnessLayout<F>>,
-		alloc: &'a A,
+		compute: &'a FastCompute<P, A>,
 		rng: impl CryptoRng,
 		replay_fn: ReplayFn,
 	) -> Self {
@@ -133,13 +135,13 @@ where
 
 		let (keys, precommit_oracle, precommit_packed) = {
 			let _scope = tracing::debug_span!("Commit Transcript Mask").entered();
-			Self::commit_transcript_mask(&mut inner_channel, outer_prover, alloc, rng)
+			Self::commit_transcript_mask(&mut inner_channel, outer_prover, compute, rng)
 		};
 
 		Self {
 			inner_channel,
 			outer_prover,
-			alloc,
+			compute,
 			outer_layout,
 			replay_fn,
 			keys,
@@ -158,7 +160,7 @@ where
 	fn commit_transcript_mask(
 		inner_channel: &mut BaseFoldProverChannel<'a, F, P, NTT, Channel, A>,
 		outer_prover: &IOPProver<F>,
-		alloc: &A,
+		compute: &FastCompute<P, A>,
 		mut rng: impl CryptoRng,
 	) -> (Vec<F>, BaseFoldOracle, FieldVec<P, A>) {
 		let cs = outer_prover.constraint_system();
@@ -166,7 +168,7 @@ where
 			.take(cs.n_precommit() as usize)
 			.collect::<Vec<F>>();
 		let precommit_packed = pack_and_blind_witness::<_, _, P>(
-			alloc,
+			compute.alloc_ref(),
 			cs.log_precommit() as usize,
 			&keys,
 			cs.n_precommit() as usize,
@@ -196,7 +198,7 @@ where
 		let Self {
 			mut inner_channel,
 			outer_prover,
-			alloc,
+			compute,
 			outer_layout,
 			replay_fn,
 			keys,
@@ -223,7 +225,7 @@ where
 			precommit_packed.as_view(),
 			rng,
 			&mut inner_channel,
-			alloc,
+			compute,
 		)?;
 		// Both the inner and outer proofs queued their oracle relations onto `inner_channel`; run
 		// the single combined opening over all committed oracles now.
@@ -332,7 +334,9 @@ where
 		let ciphertext = claim + self.keys[key_index];
 
 		let key_indicator = StructuredBuffer::ZeroPadded {
-			inner: Box::new(FieldBuffer::from_values_in(self.alloc, &[P::Scalar::ONE]).into()),
+			inner: Box::new(
+				FieldBuffer::from_values_in(self.compute.alloc_ref(), &[P::Scalar::ONE]).into(),
+			),
 			log_n_blocks: self.precommit_packed.log_len(),
 			index: key_index,
 		};

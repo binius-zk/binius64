@@ -5,6 +5,7 @@
 use std::{iter, ops::Deref};
 
 use binius_alloc::Allocator;
+use binius_compute_fast::FastCompute;
 use binius_field::{BinaryField, PackedField, util::powers};
 use binius_iop::{
 	basefold::layout::RoundLayout,
@@ -122,8 +123,8 @@ where
 	/// in [`Self::finish`].
 	relations: Vec<Relation<P, A::Vec<P>>>,
 	rng: StdRng,
-	/// The allocator every codeword, mask and encode temporary is drawn from.
-	alloc: A,
+	/// Compute backend backing every codeword, mask, encode temporary, and opening sumcheck.
+	compute: &'a FastCompute<P, A>,
 }
 
 impl<'a, F, P, NTT, Channel, A> BaseFoldProverChannel<'a, F, P, NTT, Channel, A>
@@ -151,7 +152,7 @@ where
 		layouts: &'a [RoundLayout],
 		fri_params: FRIParams<F>,
 		mut rng: impl CryptoRng,
-		alloc: A,
+		compute: &'a FastCompute<P, A>,
 	) -> Self {
 		Self {
 			channel,
@@ -165,7 +166,7 @@ where
 			n_in_round: 0,
 			relations: Vec::new(),
 			rng: StdRng::from_rng(&mut rng),
-			alloc,
+			compute,
 		}
 	}
 
@@ -192,7 +193,7 @@ where
 				self.ntt,
 				message.as_view(),
 				&mut self.rng,
-				&self.alloc,
+				self.compute.alloc_ref(),
 			);
 			(codeword, Some(mask))
 		} else {
@@ -202,7 +203,7 @@ where
 					index,
 					self.ntt,
 					message.as_view(),
-					&self.alloc,
+					self.compute.alloc_ref(),
 				),
 				None,
 			)
@@ -253,7 +254,7 @@ where
 			n_in_round: _,
 			relations,
 			rng: _,
-			alloc,
+			compute,
 		} = self;
 
 		prove_batch_zk_basefold(
@@ -263,7 +264,7 @@ where
 			&fri_params,
 			committed_oracles,
 			relations,
-			&alloc,
+			compute,
 		);
 	}
 }
@@ -286,7 +287,7 @@ fn prove_batch_zk_basefold<A, F, P, NTT, Channel>(
 	fri_params: &FRIParams<F>,
 	mut committed_oracles: Vec<CommittedOracleData<P, Channel::Commitment, A::Vec<P>>>,
 	relations: Vec<Relation<P, A::Vec<P>>>,
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 ) where
 	A: Allocator,
 	F: BinaryField,
@@ -296,7 +297,7 @@ fn prove_batch_zk_basefold<A, F, P, NTT, Channel>(
 {
 	assert_eq!(layouts.len(), committed_oracles.len());
 
-	let transparents = batch_relations(channel, layouts, relations, alloc);
+	let transparents = batch_relations(channel, layouts, relations, compute);
 
 	// The claims `s_r = <M_r, T_r>`, whose sum `s` the verifier holds as the batched claim.
 	let mut claims = izip!(&committed_oracles, &transparents)
@@ -356,7 +357,7 @@ fn prove_batch_zk_basefold<A, F, P, NTT, Channel>(
 	}
 
 	let fri_folder = FRIFoldProver::new_batch(fri_params, ntt, committed_codewords);
-	prove_sumcheck_basefold(nodes, gamma, fri_folder, channel, alloc);
+	prove_sumcheck_basefold(nodes, gamma, fri_folder, channel, compute);
 }
 
 /// Batches the queued relations into the single relation `Σ_i <π_i, T_i> = S`.
@@ -384,7 +385,7 @@ fn batch_relations<A, F, P, Channel>(
 	channel: &mut Channel,
 	layouts: &[RoundLayout],
 	relations: Vec<Relation<P, A::Vec<P>>>,
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 ) -> Vec<FieldBuffer<P, A::Vec<P>>>
 where
 	A: Allocator,
@@ -392,6 +393,7 @@ where
 	P: PackedField<Scalar = F>,
 	Channel: MerkleIPProverChannel<F>,
 {
+	let alloc = compute.alloc_ref();
 	let mu = channel.sample();
 
 	let mut accumulators = layouts.iter().map(|_| None).collect::<Vec<_>>();
@@ -553,11 +555,11 @@ where
 		// other is copied into its block, content only, since a round-mate may nest in the slack
 		// above it, or the round may have grown past it to hold the ZK pad.
 		let message = if layout.block_offsets.len() == 1 && layout.log_len == spec.log_msg_len() {
-			FieldBuffer::from_view_in(&self.alloc, buffer)
+			FieldBuffer::from_view_in(self.compute.alloc_ref(), buffer)
 		} else {
-			let message = self
-				.open
-				.get_or_insert_with(|| FieldBuffer::zeros_in(&self.alloc, layout.log_len));
+			let message = self.open.get_or_insert_with(|| {
+				FieldBuffer::zeros_in(self.compute.alloc_ref(), layout.log_len)
+			});
 			let mut block = message.chunk_mut(spec.log_msg_len(), oracle.block_offset);
 			copy_prefix(block.chunk(), buffer, spec.len);
 			drop(block);
@@ -623,6 +625,7 @@ mod tests {
 	use std::{collections::BTreeSet, iter};
 
 	use binius_alloc::GlobalAllocator;
+	use binius_compute_fast::FastCompute;
 	use binius_field::{
 		BinaryField, Field, Ghash128b, Ghash128b as B128, PackedField, PackedGhash1x128b,
 		PackedGhash4x128b,
@@ -721,13 +724,14 @@ mod tests {
 		let prover_compiler =
 			BaseFoldProverCompiler::<P, _>::from_verifier_compiler(&verifier_compiler, ntt);
 
+		let compute = FastCompute::<P>::new();
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 		let prover_rng = StdRng::seed_from_u64(1);
 		let mut prover_channel = prover_compiler
 			.create_channel_from_transcript::<StdHashSuite, StdChallenger, _, _>(
 				&mut prover_transcript,
 				prover_rng,
-				GlobalAllocator,
+				&compute,
 			);
 
 		let oracle = prover_channel.send_oracle(buffer.as_view());
@@ -784,13 +788,14 @@ mod tests {
 		let prover_compiler =
 			BaseFoldProverCompiler::<P, _>::from_verifier_compiler(&verifier_compiler, ntt);
 
+		let compute = FastCompute::<P>::new();
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 		let prover_rng = StdRng::seed_from_u64(1);
 		let mut prover_channel = prover_compiler
 			.create_channel_from_transcript::<StdHashSuite, StdChallenger, _, _>(
 				&mut prover_transcript,
 				prover_rng,
-				GlobalAllocator,
+				&compute,
 			);
 
 		let oracle_1 = prover_channel.send_oracle(buffer_1.as_view());
@@ -852,13 +857,14 @@ mod tests {
 		let prover_compiler =
 			BaseFoldProverCompiler::<P, _>::from_verifier_compiler(&verifier_compiler, ntt);
 
+		let compute = FastCompute::<P>::new();
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 		let prover_rng = StdRng::seed_from_u64(1);
 		let mut prover_channel = prover_compiler
 			.create_channel_from_transcript::<StdHashSuite, StdChallenger, _, _>(
 				&mut prover_transcript,
 				prover_rng,
-				GlobalAllocator,
+				&compute,
 			);
 
 		let oracles: Vec<_> = data
@@ -931,13 +937,14 @@ mod tests {
 		let prover_compiler =
 			BaseFoldProverCompiler::<P, _>::from_verifier_compiler(&verifier_compiler, ntt);
 
+		let compute = FastCompute::<P>::new();
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 		let prover_rng = StdRng::seed_from_u64(1);
 		let mut prover_channel = prover_compiler
 			.create_channel_from_transcript::<StdHashSuite, StdChallenger, _, _>(
 				&mut prover_transcript,
 				prover_rng,
-				GlobalAllocator,
+				&compute,
 			);
 
 		let oracles: Vec<_> = data
@@ -1147,13 +1154,14 @@ mod tests {
 		let prover_compiler =
 			BaseFoldProverCompiler::<P, _>::from_verifier_compiler(&verifier_compiler, ntt);
 
+		let compute = FastCompute::<P>::new();
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 		let prover_rng = StdRng::seed_from_u64(1);
 		let mut prover_channel = prover_compiler
 			.create_channel_from_transcript::<StdHashSuite, StdChallenger, _, _>(
 				&mut prover_transcript,
 				prover_rng,
-				GlobalAllocator,
+				&compute,
 			);
 
 		let oracles = data
@@ -1264,12 +1272,13 @@ mod tests {
 		let prover_compiler =
 			BaseFoldProverCompiler::<P, _>::from_verifier_compiler(&verifier_compiler, ntt);
 
+		let compute = FastCompute::<P>::new();
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 		let mut prover_channel = prover_compiler
 			.create_channel_from_transcript::<StdHashSuite, StdChallenger, _, _>(
 				&mut prover_transcript,
 				StdRng::seed_from_u64(1),
-				GlobalAllocator,
+				&compute,
 			);
 
 		let oracles = data
@@ -1390,12 +1399,13 @@ mod tests {
 			BaseFoldProverCompiler::<P, _>::from_verifier_compiler(&verifier_compiler, ntt);
 
 		// === PROVER SIDE ===
+		let compute = FastCompute::<P>::new();
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 		let mut prover_channel = prover_compiler
 			.create_channel_from_transcript::<StdHashSuite, StdChallenger, _, _>(
 				&mut prover_transcript,
 				StdRng::seed_from_u64(1),
-				GlobalAllocator,
+				&compute,
 			);
 		let mut data_iter = data.iter();
 		let mut oracles = Vec::new();
@@ -1614,12 +1624,13 @@ mod tests {
 			let ntt = make_ntt(verifier_compiler.max_log_domain_size());
 			let prover_compiler =
 				BaseFoldProverCompiler::<P, _>::from_verifier_compiler(&verifier_compiler, ntt);
+			let compute = FastCompute::<P>::new();
 			let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 			let mut prover_channel = prover_compiler
 				.create_channel_from_transcript::<StdHashSuite, StdChallenger, _, _>(
 					&mut prover_transcript,
 					StdRng::seed_from_u64(seed),
-					GlobalAllocator,
+					&compute,
 				);
 			prover_channel.send_oracle(witness.as_view());
 

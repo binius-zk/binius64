@@ -3,6 +3,7 @@
 use std::iter;
 
 use binius_alloc::{Allocator, VecLike};
+use binius_compute_fast::FastCompute;
 use binius_field::{Field, PackedField};
 use binius_ip::{mlecheck, prodcheck::MultilinearEvalClaim};
 use binius_math::{
@@ -36,8 +37,8 @@ pub struct ProdcheckProver<'a, A: Allocator, P: PackedField> {
 	/// `layers[0]` is the original witness. The final products layer is returned
 	/// separately from the constructor.
 	layers: Vec<FieldVec<P, A>>,
-	/// Allocator the product layers are drawn from.
-	alloc: &'a A,
+	/// Compute backend the product layers and layer provers are drawn from.
+	compute: &'a FastCompute<P, A>,
 }
 
 // A manual `Clone` impl (rather than `#[derive(Clone)]`) so the bound lands on the layer buffer
@@ -50,7 +51,7 @@ where
 	fn clone(&self) -> Self {
 		Self {
 			layers: self.layers.clone(),
-			alloc: self.alloc,
+			compute: self.compute,
 		}
 	}
 }
@@ -69,12 +70,18 @@ where
 	/// # Arguments
 	/// * `k` - The number of variables over which the product is taken. Each reduction step reduces
 	///   one variable by computing pairwise products.
+	/// * `compute` - Compute backend backing the product layers and layer provers
 	/// * `witness` - The witness polynomial
 	///
 	/// # Preconditions
 	/// * `witness.log_len() >= k`
-	pub fn new(k: usize, alloc: &'a A, witness: FieldVec<P, A>) -> (Self, FieldVec<P, A>) {
+	pub fn new(
+		k: usize,
+		compute: &'a FastCompute<P, A>,
+		witness: FieldVec<P, A>,
+	) -> (Self, FieldVec<P, A>) {
 		assert!(witness.log_len() >= k); // precondition
+		let alloc = compute.alloc_ref();
 
 		let mut layers = Vec::with_capacity(k + 1);
 		layers.push(witness);
@@ -124,7 +131,7 @@ where
 		}
 
 		let products = layers.pop().expect("layers has k+1 elements");
-		(Self { layers, alloc }, products)
+		(Self { layers, compute }, products)
 	}
 
 	/// Returns the number of remaining layers to prove.
@@ -151,7 +158,7 @@ where
 		mut self,
 		claim: MultilinearEvalClaim<F>,
 	) -> (impl MleCheckProver<F> + 'a, Option<Self>) {
-		let alloc = self.alloc;
+		let alloc = self.compute.alloc_ref();
 		let layer = self.layers.pop().expect("layers is non-empty");
 
 		let remaining = if self.layers.is_empty() {
@@ -327,7 +334,7 @@ fn batch_prove_layer<'a, A: Allocator, F: Field, P: PackedField<Scalar = F>>(
 	k: usize,
 	channel: &mut impl IPProverChannel<F>,
 ) -> (Vec<ProdcheckProver<'a, A, P>>, Vec<F>, Vec<F>) {
-	let alloc = provers[0].alloc;
+	let compute = provers[0].compute;
 	let inner_coords = &eval_point[k..];
 
 	let (layer_provers, next_provers): (Vec<_>, Vec<_>) = iter::zip(provers, claimed_products)
@@ -340,7 +347,7 @@ fn batch_prove_layer<'a, A: Allocator, F: Field, P: PackedField<Scalar = F>>(
 		.unzip();
 
 	let (next_claimed_products, next_point) =
-		prove_layer_rounds::<A, F, P>(layer_provers, eval_point, k, alloc, channel);
+		prove_layer_rounds::<A, F, P>(layer_provers, eval_point, k, compute, channel);
 	let next_provers = next_provers.into_iter().flatten().collect();
 
 	(next_provers, next_claimed_products, next_point)
@@ -360,9 +367,10 @@ fn prove_layer_rounds<A: Allocator, F: Field, P: PackedField<Scalar = F>>(
 	mut layer_provers: Vec<impl MleCheckProver<F>>,
 	eval_point: &[F],
 	k: usize,
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 	channel: &mut impl IPProverChannel<F>,
 ) -> (Vec<F>, Vec<F>) {
+	let alloc = compute.alloc_ref();
 	let n = layer_provers.len();
 	// Split eval_point into outer (selector) and inner (content) coordinates.
 	let (outer_coords, inner_coords) = eval_point.split_at(k);
@@ -533,7 +541,7 @@ where
 	assert!(provers.len() <= (1 << k)); // precondition
 	assert!(provers.iter().all(|prover| prover.n_layers() >= 1)); // precondition
 
-	let alloc = provers[0].alloc;
+	let compute = provers[0].compute;
 	let n_layers = provers
 		.iter()
 		.map(ProdcheckProver::n_layers)
@@ -557,7 +565,7 @@ where
 		let layer_provers =
 			layer_provers(&mut provers, &pad_lens, &products, &claims, &eval_point[k..]);
 		let (next_claims, next_point) =
-			prove_layer_rounds::<A, F, P>(layer_provers, &eval_point, k, alloc, channel);
+			prove_layer_rounds::<A, F, P>(layer_provers, &eval_point, k, compute, channel);
 		claims = next_claims;
 		eval_point = next_point;
 	}
@@ -582,7 +590,7 @@ fn layer_provers<'a, A: Allocator, F: Field, P: PackedField<Scalar = F>>(
 
 	izip!(provers, pad_lens, products, claims)
 		.map(|(prover, &pad_len, &product, &claim)| {
-			let alloc = prover.alloc;
+			let alloc = prover.compute.alloc_ref();
 			// While the batch is still above this tree, the layer is a one-padding of the tree's
 			// product, whose two children are that product and the constant one. Only once the
 			// batch reaches the tree does it start consuming its layers.
@@ -690,13 +698,13 @@ mod tests {
 
 	fn test_prodcheck_prove_verify_helper<P: PackedField>(n: usize, k: usize) {
 		let mut rng = StdRng::seed_from_u64(0);
-		let alloc = GlobalAllocator;
+		let compute = FastCompute::<P>::new();
 
 		// 1. Create random witness with log_len = n + k
 		let witness = random_field_buffer::<P>(&mut rng, n + k);
 
 		// 2. Create prover (computes product layers)
-		let (prover, products) = ProdcheckProver::new(k, &alloc, witness.clone());
+		let (prover, products) = ProdcheckProver::new(k, &compute, witness.clone());
 
 		// 3. Generate random n-dimensional challenge point
 		let eval_point = random_scalars::<P::Scalar>(&mut rng, n);
@@ -736,13 +744,13 @@ mod tests {
 
 	fn test_prodcheck_layer_computation_helper<P: PackedField>(n: usize, k: usize) {
 		let mut rng = StdRng::seed_from_u64(0);
-		let alloc = GlobalAllocator;
+		let compute = FastCompute::<P>::new();
 
 		// Create random witness with log_len = n + k
 		let witness = random_field_buffer::<P>(&mut rng, n + k);
 
 		// Create prover (computes product layers)
-		let (_prover, products) = ProdcheckProver::new(k, &alloc, witness.clone());
+		let (_prover, products) = ProdcheckProver::new(k, &compute, witness.clone());
 
 		// For each index i in the products layer, verify it equals the product of witness values
 		// at indices i + z * 2^n for z in 0..2^k (strided access, not contiguous)
@@ -798,7 +806,7 @@ mod tests {
 	#[test]
 	fn layers_match_the_reference_word_for_word() {
 		let mut rng = StdRng::seed_from_u64(7);
-		let alloc = GlobalAllocator;
+		let compute = FastCompute::<Packed128b>::new();
 
 		// Invariant: the layers are compared as packed words, not as scalars.
 		// So the lanes past a short layer's length are compared too.
@@ -814,8 +822,8 @@ mod tests {
 			for k in 1..=log_len {
 				let witness = random_field_buffer::<Packed128b>(&mut rng, log_len);
 
-				let (prover, products) = ProdcheckProver::new(k, &alloc, witness.clone());
-				let reference = reference_layers(k, &alloc, witness);
+				let (prover, products) = ProdcheckProver::new(k, &compute, witness.clone());
+				let reference = reference_layers(k, compute.alloc_ref(), witness);
 
 				// The constructor keeps the first k layers and hands back the last one.
 				let built = prover.layers.iter().chain(iter::once(&products));
@@ -843,7 +851,7 @@ mod tests {
 	/// * `n_provers` - Number of provers to batch
 	fn test_batch_prove_verify_helper<P: PackedField>(n_layers: usize, n_provers: usize) {
 		let mut rng = StdRng::seed_from_u64(42);
-		let alloc = GlobalAllocator;
+		let compute = FastCompute::<P>::new();
 
 		let log_n_provers = log2_ceil_usize(n_provers);
 
@@ -855,7 +863,7 @@ mod tests {
 		// One prover per witness, each paired with the products of its own layers.
 		let (provers, individual_products): (Vec<_>, Vec<_>) = witnesses
 			.iter()
-			.map(|witness| ProdcheckProver::new(n_layers, &alloc, witness.clone()))
+			.map(|witness| ProdcheckProver::new(n_layers, &compute, witness.clone()))
 			.unzip();
 
 		// Products are 0-variate (scalars): just get the single value
@@ -962,7 +970,7 @@ mod tests {
 		content_len: usize,
 	) {
 		let mut rng = StdRng::seed_from_u64(7);
-		let alloc = GlobalAllocator;
+		let compute = FastCompute::<P>::new();
 
 		let log_n_provers = log2_ceil_usize(n_provers);
 
@@ -973,7 +981,7 @@ mod tests {
 
 		let (provers, individual_products): (Vec<_>, Vec<_>) = witnesses
 			.iter()
-			.map(|witness| ProdcheckProver::new(n_layers, &alloc, witness.clone()))
+			.map(|witness| ProdcheckProver::new(n_layers, &compute, witness.clone()))
 			.unzip();
 
 		// Shared content point; each claimed product is its multilinear evaluated there.
@@ -1053,12 +1061,12 @@ mod tests {
 	#[allow(clippy::type_complexity)]
 	fn unequal_depth_provers<'a, P: PackedField>(
 		rng: &mut impl Rng,
-		alloc: &'a GlobalAllocator,
+		compute: &'a FastCompute<P, GlobalAllocator>,
 		depths: &[usize],
 	) -> (Vec<FieldBuffer<P>>, Vec<ProdcheckProver<'a, GlobalAllocator, P>>, Vec<P::Scalar>) {
 		itertools::multiunzip(depths.iter().map(|&depth| {
 			let witness = random_field_buffer::<P>(&mut *rng, depth);
-			let (prover, products) = ProdcheckProver::new(depth, alloc, witness.clone());
+			let (prover, products) = ProdcheckProver::new(depth, compute, witness.clone());
 			assert_eq!(products.log_len(), 0);
 			(witness, prover, products.get(0))
 		}))
@@ -1077,13 +1085,13 @@ mod tests {
 	/// tree's leaf claim and checks it against that tree's own witness.
 	fn test_unequal_depths_helper<P: PackedField>(depths: &[usize]) {
 		let mut rng = StdRng::seed_from_u64(11);
-		let alloc = GlobalAllocator;
+		let compute = FastCompute::<P>::new();
 
 		let k = log2_ceil_usize(depths.len());
 		let n_layers = *depths.iter().max().expect("depths is non-empty");
 
 		let (witnesses, provers, claimed_products) =
-			unequal_depth_provers::<P>(&mut rng, &alloc, depths);
+			unequal_depth_provers::<P>(&mut rng, &compute, depths);
 
 		// The verifier's input claim is the eq(selector)-weighted combination of the products.
 		let selector_point = random_scalars::<P::Scalar>(&mut rng, k);
@@ -1105,8 +1113,13 @@ mod tests {
 
 		// Finish the retained final layer: run it exactly as an interior reduction layer does.
 		let (_claims, provers): (Vec<_>, Vec<_>) = provers.into_iter().unzip();
-		let (evals, eval_point) =
-			prove_layer_rounds::<_, _, P>(provers, &eval_point, k, &alloc, &mut prover_transcript);
+		let (evals, eval_point) = prove_layer_rounds::<_, _, P>(
+			provers,
+			&eval_point,
+			k,
+			&compute,
+			&mut prover_transcript,
+		);
 		assert_eq!(evals.len(), depths.len());
 
 		// The verifier's control flow depends only on the maximum depth.
@@ -1162,7 +1175,7 @@ mod tests {
 
 		let depths = [4; 3];
 		let k = log2_ceil_usize(depths.len());
-		let alloc = GlobalAllocator;
+		let compute = FastCompute::<P>::new();
 
 		let mut rng = StdRng::seed_from_u64(23);
 		let selector_point = random_scalars::<F>(&mut rng, k);
@@ -1172,7 +1185,7 @@ mod tests {
 		let unequal_proof = {
 			let mut rng = StdRng::seed_from_u64(prover_seed);
 			let (_, provers, claimed_products) =
-				unequal_depth_provers::<P>(&mut rng, &alloc, &depths);
+				unequal_depth_provers::<P>(&mut rng, &compute, &depths);
 
 			let mut transcript = ProverTranscript::new(StdChallenger::default());
 			let BatchProveUnequalDepthsOutput {
@@ -1185,14 +1198,14 @@ mod tests {
 				&mut transcript,
 			);
 			let (_claims, provers): (Vec<_>, Vec<_>) = provers.into_iter().unzip();
-			prove_layer_rounds::<_, _, P>(provers, &eval_point, k, &alloc, &mut transcript);
+			prove_layer_rounds::<_, _, P>(provers, &eval_point, k, &compute, &mut transcript);
 			transcript.finalize()
 		};
 
 		let equal_proof = {
 			let mut rng = StdRng::seed_from_u64(prover_seed);
 			let (_, provers, claimed_products) =
-				unequal_depth_provers::<P>(&mut rng, &alloc, &depths);
+				unequal_depth_provers::<P>(&mut rng, &compute, &depths);
 
 			let mut transcript = ProverTranscript::new(StdChallenger::default());
 			batch_prove(provers, claimed_products, selector_point, Vec::new(), &mut transcript);

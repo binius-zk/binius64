@@ -4,6 +4,7 @@
 use std::{iter, mem::MaybeUninit, ops::Deref};
 
 use binius_alloc::{Allocator, VecLike};
+use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{BinaryField, Field, PackedField};
 use binius_ip_prover::prodcheck::ProdcheckProver;
@@ -124,7 +125,7 @@ where
 {
 	/// Constructs a new integer multiplication witness from the statement.
 	///
-	/// The GKR prodcheck provers draw their layer buffers from `alloc`.
+	/// The GKR prodcheck provers draw their layer buffers from `compute`.
 	///
 	/// The four columns must have equal length, but need not have a power-of-two one: the reduction
 	/// runs over the constraint axis of `2^ceil(log2(n))` rows, and the rows past the columns' end
@@ -133,7 +134,7 @@ where
 	/// that value is the multiplicative **identity**, not zero: a zero exponent word indexes row 0
 	/// of a power table, which holds `base^0 = 1`. So no tree's product moves.
 	pub fn new(
-		alloc: &'alloc A,
+		compute: &'alloc FastCompute<P, A>,
 		a: &'a [Word],
 		b: &'a [Word],
 		c_lo: &'a [Word],
@@ -142,6 +143,8 @@ where
 		const {
 			assert!(2 * Word::BITS <= F::N_BITS, "F must be wide enough to hold a 128-bit product");
 		}
+
+		let alloc = compute.alloc_ref();
 
 		// All statement slices should be of same length.
 		if [b, c_lo, c_hi]
@@ -178,13 +181,13 @@ where
 		let fixed_base_tree_scope =
 			tracing::debug_span!("Compute fixed-base prodcheck layers").entered();
 		let a_leaves = limb_leaves::<A, F, P>(alloc, &tables[..N_LIMBS], a);
-		let (a_prodcheck, a_root) = ProdcheckProver::new(LOG_N_LIMBS, alloc, a_leaves);
+		let (a_prodcheck, a_root) = ProdcheckProver::new(LOG_N_LIMBS, compute, a_leaves);
 
 		let c_lo_leaves = limb_leaves::<A, F, P>(alloc, &tables[..N_LIMBS], c_lo);
-		let (c_lo_prodcheck, c_lo_root) = ProdcheckProver::new(LOG_N_LIMBS, alloc, c_lo_leaves);
+		let (c_lo_prodcheck, c_lo_root) = ProdcheckProver::new(LOG_N_LIMBS, compute, c_lo_leaves);
 
 		let c_hi_leaves = limb_leaves::<A, F, P>(alloc, &tables[N_LIMBS..], c_hi);
-		let (c_hi_prodcheck, c_hi_root) = ProdcheckProver::new(LOG_N_LIMBS, alloc, c_hi_leaves);
+		let (c_hi_prodcheck, c_hi_root) = ProdcheckProver::new(LOG_N_LIMBS, compute, c_hi_leaves);
 		drop(fixed_base_tree_scope);
 
 		// Compute b_leaves as concatenated leaves for prodcheck; the variable base is the `a` root.
@@ -195,7 +198,7 @@ where
 		// afterwards, so the prover gets a clone.
 		let (b_prodcheck, b_root) = ProdcheckProver::new(
 			Word::LOG_BITS,
-			alloc,
+			compute,
 			FieldBuffer::from_view_in(alloc, b_leaves.as_view()),
 		);
 		drop(variable_base_tree_scope);
@@ -491,8 +494,8 @@ mod tests {
 		let c_lo = [Word::from_u64(6)]; // 2*3 = 6
 		let c_hi = [Word::from_u64(0)]; // no high bits
 
-		let alloc = GlobalAllocator;
-		let witness = Witness::<_, P>::new(&alloc, &a, &b, &c_lo, &c_hi).unwrap();
+		let compute = FastCompute::<P>::new();
+		let witness = Witness::<_, P>::new(&compute, &a, &b, &c_lo, &c_hi).unwrap();
 		check_consistency(&witness);
 	}
 
@@ -503,8 +506,8 @@ mod tests {
 		let c_lo = [Word::from_u64(0)];
 		let c_hi = [Word::from_u64(2)]; // 2^32 * 2^33 = 2^65, which is 2 in the high 64 bits
 
-		let alloc = GlobalAllocator;
-		let witness = Witness::<_, P>::new(&alloc, &a, &b, &c_lo, &c_hi).unwrap();
+		let compute = FastCompute::<P>::new();
+		let witness = Witness::<_, P>::new(&compute, &a, &b, &c_lo, &c_hi).unwrap();
 		check_consistency(&witness);
 	}
 
@@ -534,8 +537,8 @@ mod tests {
 			c_hi.push(Word::from_u64(c_hi_i));
 		}
 
-		let alloc = GlobalAllocator;
-		let witness = Witness::<_, P>::new(&alloc, &a, &b, &c_lo, &c_hi).unwrap();
+		let compute = FastCompute::<P>::new();
+		let witness = Witness::<_, P>::new(&compute, &a, &b, &c_lo, &c_hi).unwrap();
 		check_consistency(&witness);
 	}
 	/// Directly checks `compute_b_leaves` against its specification — leaf `z` holds

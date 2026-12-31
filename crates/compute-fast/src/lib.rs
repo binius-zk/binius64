@@ -95,6 +95,22 @@ impl<P, A: Allocator> FastCompute<P, A> {
 			_marker: PhantomData,
 		}
 	}
+
+	/// Returns the underlying allocator by value.
+	///
+	/// Transitional escape hatch for passing the allocator to code that has not migrated onto
+	/// [`Compute`] yet (such as Merkle tree construction or unmigrated buffer builders).
+	pub const fn alloc(&self) -> A {
+		self.alloc
+	}
+
+	/// Borrows the underlying allocator for the lifetime of `&self`.
+	///
+	/// Transitional escape hatch for unmigrated sub-provers that borrow `&'a A` rather than
+	/// taking `A` by value.
+	pub const fn alloc_ref(&self) -> &A {
+		&self.alloc
+	}
 }
 
 impl<P> Default for FastCompute<P, GlobalAllocator> {
@@ -559,9 +575,7 @@ fn fold_pair_map_reduce_fused<P: PackedField<Scalar: BinaryField>, A: Allocator>
 	unflatten_evals(compositions, &flat)
 }
 
-impl<P: PackedField<Scalar: BinaryField>, A: Allocator + Send> Compute<P::Scalar>
-	for FastCompute<P, A>
-{
+impl<P: PackedField<Scalar: BinaryField>, A: Allocator> Compute<P::Scalar> for FastCompute<P, A> {
 	type FieldVec = FieldVec<P, A>;
 	type FieldSlice<'a> = FieldSlice<'a, P>;
 	type WordVec = A::Vec<Word>;

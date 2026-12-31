@@ -1,5 +1,6 @@
 // Copyright 2025-2026 The Binius Developers
 use binius_alloc::BufferPool;
+use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{Field, Ghash128b, PackedGhash1x128b};
 use binius_hash::StdHashSuite;
@@ -98,16 +99,16 @@ fn bench_intmul_prove(c: &mut Criterion) {
 	let num_exponents = 1 << LOG_NUM;
 	let (a, b, c_lo, c_hi) = generate_test_data(LOG_NUM);
 	let pool = BufferPool::new();
-	let alloc = &pool;
+	let compute = FastCompute::<P, _>::with_allocator(&pool);
 
 	group.bench_with_input(
 		BenchmarkId::new("witness", num_exponents),
 		&num_exponents,
-		|bencher, _| bencher.iter(|| Witness::<_, P>::new(&alloc, &a, &b, &c_lo, &c_hi).unwrap()),
+		|bencher, _| bencher.iter(|| Witness::<_, P>::new(&compute, &a, &b, &c_lo, &c_hi).unwrap()),
 	);
 
 	// prove
-	let witness = Witness::<_, P>::new(&alloc, &a, &b, &c_lo, &c_hi).unwrap();
+	let witness = Witness::<_, P>::new(&compute, &a, &b, &c_lo, &c_hi).unwrap();
 	let compiler = basefold_compiler();
 
 	group.bench_with_input(
@@ -119,12 +120,12 @@ fn bench_intmul_prove(c: &mut Criterion) {
 					let channel = compiler
 						.create_channel_without_zk_from_transcript::<StdHashSuite, StdChallenger, _, _>(
 							ProverTranscript::default(),
-							alloc,
+							&compute,
 						);
 					(Some(witness.clone()), channel)
 				},
 				|(witness, channel)| {
-					let mut intmul_prover = IntMulProver::new(channel, &alloc);
+					let mut intmul_prover = IntMulProver::new(channel, &compute);
 					intmul_prover.prove(witness.take().expect("set in setup"));
 				},
 				BatchSize::SmallInput,
@@ -142,12 +143,12 @@ fn bench_intmul_prove(c: &mut Criterion) {
 					compiler
 						.create_channel_without_zk_from_transcript::<StdHashSuite, StdChallenger, _, _>(
 							ProverTranscript::default(),
-							alloc,
+							&compute,
 						)
 				},
 				|channel| {
-					let mut intmul_prover = IntMulProver::new(channel, &alloc);
-					let witness = Witness::<_, P>::new(&alloc, &a, &b, &c_lo, &c_hi).unwrap();
+					let mut intmul_prover = IntMulProver::new(channel, &compute);
+					let witness = Witness::<_, P>::new(&compute, &a, &b, &c_lo, &c_hi).unwrap();
 					intmul_prover.prove(witness);
 				},
 				BatchSize::SmallInput,
@@ -165,8 +166,8 @@ fn bench_intmul_phases(c: &mut Criterion) {
 
 	let (a, b, c_lo, c_hi) = generate_test_data(LOG_NUM);
 	let pool = BufferPool::new();
-	let alloc = &pool;
-	let witness = Witness::<_, P>::new(&alloc, &a, &b, &c_lo, &c_hi).unwrap();
+	let compute = FastCompute::<P, _>::with_allocator(&pool);
+	let witness = Witness::<_, P>::new(&compute, &a, &b, &c_lo, &c_hi).unwrap();
 
 	// The proving phases are sequential and stateful: each consumes the outputs of the previous
 	// one. Rather than re-deriving every predecessor inside each phase's per-iteration setup, we
@@ -180,16 +181,16 @@ fn bench_intmul_phases(c: &mut Criterion) {
 
 	let phase1 = {
 		let mut transcript = ProverTranscript::new(StdChallenger::default());
-		let mut prover = IntMulProver::<_, P, _>::new(&mut transcript, &alloc);
-		let w = Witness::<_, P>::new(&alloc, &a, &b, &c_lo, &c_hi).unwrap();
+		let mut prover = IntMulProver::<_, P, _>::new(&mut transcript, &compute);
+		let w = Witness::<_, P>::new(&compute, &a, &b, &c_lo, &c_hi).unwrap();
 		prover.phase1(&initial_eval_point, w.b_prodcheck, witness.b_leaves.as_view(), exp_eval)
 	};
 	let phase2 = frobenius_twist(Word::LOG_BITS, &phase1.eval_point, &phase1.b_leaves_evals);
 	let phase3 = {
 		let mut transcript = ProverTranscript::new(StdChallenger::default());
-		let mut prover = IntMulProver::<_, P, _>::new(&mut transcript, &alloc);
+		let mut prover = IntMulProver::<_, P, _>::new(&mut transcript, &compute);
 		// The roots are pooled buffers consumed by phase3; rebuild a witness to source them.
-		let w = Witness::<_, P>::new(&alloc, &a, &b, &c_lo, &c_hi).unwrap();
+		let w = Witness::<_, P>::new(&compute, &a, &b, &c_lo, &c_hi).unwrap();
 		prover.phase3(
 			&phase2.twisted_eval_points,
 			&phase2.twisted_evals,
@@ -202,8 +203,8 @@ fn bench_intmul_phases(c: &mut Criterion) {
 	};
 	let phase4 = {
 		let mut transcript = ProverTranscript::new(StdChallenger::default());
-		let mut prover = IntMulProver::<_, P, _>::new(&mut transcript, &alloc);
-		let w = Witness::<_, P>::new(&alloc, &a, &b, &c_lo, &c_hi).unwrap();
+		let mut prover = IntMulProver::<_, P, _>::new(&mut transcript, &compute);
+		let w = Witness::<_, P>::new(&compute, &a, &b, &c_lo, &c_hi).unwrap();
 		prover.phase4(
 			&phase3.eval_point,
 			(phase3.gpow_a_eval, w.a_prodcheck),
@@ -223,7 +224,7 @@ fn bench_intmul_phases(c: &mut Criterion) {
 			|| witness.b_prodcheck.clone(),
 			|b_prodcheck| {
 				let mut transcript = ProverTranscript::new(StdChallenger::default());
-				let mut prover = IntMulProver::<_, P, _>::new(&mut transcript, &alloc);
+				let mut prover = IntMulProver::<_, P, _>::new(&mut transcript, &compute);
 				prover.phase1(
 					&initial_eval_point,
 					b_prodcheck,
@@ -246,7 +247,7 @@ fn bench_intmul_phases(c: &mut Criterion) {
 			|| (witness.a_root.clone(), [witness.c_lo_root.clone(), witness.c_hi_root.clone()]),
 			|(a_root, c_lo_hi_roots)| {
 				let mut transcript = ProverTranscript::new(StdChallenger::default());
-				let mut prover = IntMulProver::<_, P, _>::new(&mut transcript, &alloc);
+				let mut prover = IntMulProver::<_, P, _>::new(&mut transcript, &compute);
 				prover.phase3(
 					&phase2.twisted_eval_points,
 					&phase2.twisted_evals,
@@ -272,7 +273,7 @@ fn bench_intmul_phases(c: &mut Criterion) {
 			},
 			|(a_prodcheck, c_lo_prodcheck, c_hi_prodcheck)| {
 				let mut transcript = ProverTranscript::new(StdChallenger::default());
-				let mut prover = IntMulProver::<_, P, _>::new(&mut transcript, &alloc);
+				let mut prover = IntMulProver::<_, P, _>::new(&mut transcript, &compute);
 				prover.phase4(
 					&phase3.eval_point,
 					(phase3.gpow_a_eval, a_prodcheck),
@@ -297,11 +298,11 @@ fn bench_intmul_phases(c: &mut Criterion) {
 				compiler
 					.create_channel_without_zk_from_transcript::<StdHashSuite, StdChallenger, _, _>(
 						ProverTranscript::default(),
-						alloc,
+						&compute,
 					)
 			},
 			|channel| {
-				let mut prover = IntMulProver::<_, P, _>::new(channel, &alloc);
+				let mut prover = IntMulProver::<_, P, _>::new(channel, &compute);
 				prover.phase5(
 					&phase4,
 					witness.b_exponents,
@@ -328,8 +329,9 @@ fn bench_intmul_components(c: &mut Criterion) {
 
 	let (a, b, c_lo, c_hi) = generate_test_data(LOG_NUM);
 	let pool = BufferPool::new();
-	let alloc = &pool;
-	let witness = Witness::<_, P>::new(&alloc, &a, &b, &c_lo, &c_hi).unwrap();
+	let compute = FastCompute::<P, _>::with_allocator(&pool);
+	let alloc = compute.alloc_ref();
+	let witness = Witness::<_, P>::new(&compute, &a, &b, &c_lo, &c_hi).unwrap();
 
 	// Building one twisted power table (the `a` / `c_lo` / `c_hi` limb columns read 2·N_LIMBS of
 	// these).
@@ -342,15 +344,15 @@ fn bench_intmul_components(c: &mut Criterion) {
 	// exponents).
 	group.bench_function("b_leaves", |bencher| {
 		bencher.iter(|| {
-			compute_b_leaves::<_, F, P>(&alloc, witness.a_root.as_view(), witness.b_exponents)
+			compute_b_leaves::<_, F, P>(alloc, witness.a_root.as_view(), witness.b_exponents)
 		});
 	});
 
 	// Computing a product tree over the leaves.
 	group.bench_function("product_tree", |bencher| {
 		bencher.iter_batched(
-			|| FieldBuffer::from_view_in(&alloc, witness.b_leaves.as_view()),
-			|b_leaves| ProdcheckProver::<_, P>::new(Word::LOG_BITS, &alloc, b_leaves),
+			|| FieldBuffer::from_view_in(alloc, witness.b_leaves.as_view()),
+			|b_leaves| ProdcheckProver::<_, P>::new(Word::LOG_BITS, &compute, b_leaves),
 			BatchSize::SmallInput,
 		);
 	});
@@ -363,8 +365,8 @@ fn bench_intmul_components(c: &mut Criterion) {
 	let exp_eval = evaluate(&witness.b_root, &initial_eval_point);
 	let phase1 = {
 		let mut transcript = ProverTranscript::new(StdChallenger::default());
-		let mut prover = IntMulProver::<_, P, _>::new(&mut transcript, &alloc);
-		let w = Witness::<_, P>::new(&alloc, &a, &b, &c_lo, &c_hi).unwrap();
+		let mut prover = IntMulProver::<_, P, _>::new(&mut transcript, &compute);
+		let w = Witness::<_, P>::new(&compute, &a, &b, &c_lo, &c_hi).unwrap();
 		prover.phase1(&initial_eval_point, w.b_prodcheck, witness.b_leaves.as_view(), exp_eval)
 	};
 	let phase2 = frobenius_twist(Word::LOG_BITS, &phase1.eval_point, &phase1.b_leaves_evals);
@@ -388,7 +390,7 @@ fn bench_intmul_components(c: &mut Criterion) {
 			},
 			|(a_root, claims, eq_weights)| {
 				let selector_prover = SelectorMlecheckProver::new(
-					&alloc,
+					alloc,
 					a_root,
 					claims,
 					witness.b_exponents,

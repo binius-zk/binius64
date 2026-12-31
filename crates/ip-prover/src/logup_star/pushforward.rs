@@ -15,6 +15,7 @@
 //! This is the prover mirror of the verifier's pushforward reduction in [`binius_ip::logup_star`].
 
 use binius_alloc::Allocator;
+use binius_compute_fast::FastCompute;
 use binius_field::{Field, PackedField};
 use binius_math::FieldSlice;
 
@@ -81,7 +82,7 @@ pub struct PushforwardOutput<F> {
 ///
 /// # Arguments
 ///
-/// * `alloc` - The allocator the sumcheck stores draw their folded columns from.
+/// * `compute` - The compute backend the sumcheck stores draw their folded columns from.
 /// * `tables` - The per-table witnesses and claims; their cubes may differ in size.
 /// * `channel` - The prover channel.
 ///
@@ -94,7 +95,7 @@ pub struct PushforwardOutput<F> {
 /// * For each table, `table.log_len() == pushforward.log_len() == pushforward_eval_point.len()`.
 #[tracing::instrument(skip_all, level = "debug", name = "logup* pushforward reduction")]
 pub fn prove_pushforward<'a, A, F, P>(
-	alloc: &'a A,
+	compute: &'a FastCompute<P, A>,
 	tables: impl IntoIterator<Item = TableWitness<'a, P>>,
 	channel: &mut impl IPProverChannel<F>,
 ) -> PushforwardOutput<F>
@@ -103,6 +104,7 @@ where
 	F: Field,
 	P: PackedField<Scalar = F>,
 {
+	let alloc = compute.alloc_ref();
 	// The witnesses are walked twice — once for the deepest table, once to build the provers — so
 	// the iterator is materialized once here.
 	let tables = tables.into_iter().collect::<Vec<_>>();

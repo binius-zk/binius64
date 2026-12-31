@@ -3,6 +3,7 @@
 use std::iter;
 
 use binius_alloc::{Allocator, VecLike};
+use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{BinaryField, PackedField};
 use binius_ip_prover::{
@@ -85,7 +86,7 @@ where
 pub fn prove<A, F, P, Channel>(
 	columns: [&[Word]; 6],
 	channel: &mut Channel,
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 ) -> BinMulOutput<F>
 where
 	A: Allocator,
@@ -93,6 +94,7 @@ where
 	P: PackedField<Scalar = F>,
 	Channel: IPProverChannel<F>,
 {
+	let alloc = compute.alloc_ref();
 	let [a_lo, a_hi, b_lo, b_hi, c_lo, c_hi] = columns;
 
 	let n_vars = log2_ceil_usize(a_lo.len());
@@ -167,7 +169,7 @@ where
 #[cfg(test)]
 mod tests {
 	use binius_alloc::GlobalAllocator;
-	use binius_compute_fast::BitAxisFolder;
+	use binius_compute_fast::{BitAxisFolder, FastCompute};
 	use binius_core::word::Word;
 	use binius_field::{Ghash128b, PackedGhash2x128b, Random};
 	use binius_iop::channel::{OracleSpec, naive::NaiveVerifierChannel};
@@ -250,13 +252,14 @@ mod tests {
 		let oracle_specs: [OracleSpec; 0] = [];
 
 		// Run prover.
+		let compute = FastCompute::<P>::new();
 		let mut prover_transcript = ProverTranscript::<StdChallenger>::default();
 		let mut prover_channel =
 			NaiveProverChannel::<F, _>::new(&mut prover_transcript, oracle_specs.to_vec());
 		let prove_output = prove::<_, F, P, _>(
 			[&a_lo, &a_hi, &b_lo, &b_hi, &c_lo, &c_hi],
 			&mut prover_channel,
-			&GlobalAllocator,
+			&compute,
 		);
 		prover_channel.finish();
 
@@ -333,6 +336,7 @@ mod tests {
 			};
 
 			// One proof per shape, each on a fresh transcript over the same challenger seed.
+			let compute = FastCompute::<P>::new();
 			let run = |columns: &WordColumns| {
 				let (a_lo, a_hi, b_lo, b_hi, c_lo, c_hi) = columns;
 				let oracle_specs: [OracleSpec; 0] = [];
@@ -342,7 +346,7 @@ mod tests {
 				let output = prove::<_, F, P, _>(
 					[a_lo, a_hi, b_lo, b_hi, c_lo, c_hi],
 					&mut channel,
-					&GlobalAllocator,
+					&compute,
 				);
 				channel.finish();
 				(output, transcript.finalize())
@@ -377,13 +381,14 @@ mod tests {
 
 		let oracle_specs: [OracleSpec; 0] = [];
 
+		let compute = FastCompute::<P>::new();
 		let mut prover_transcript = ProverTranscript::<StdChallenger>::default();
 		let mut prover_channel =
 			NaiveProverChannel::<F, _>::new(&mut prover_transcript, oracle_specs.to_vec());
 		let _ = prove::<_, F, P, _>(
 			[&a_lo, &a_hi, &b_lo, &b_hi, &c_lo, &c_hi],
 			&mut prover_channel,
-			&GlobalAllocator,
+			&compute,
 		);
 		prover_channel.finish();
 

@@ -3,7 +3,7 @@
 
 use binius_alloc::{BufferPool, GlobalAllocator};
 use binius_circuits::sha256::sha256_fixed;
-use binius_compute_fast::BitAxisFolder;
+use binius_compute_fast::{BitAxisFolder, FastCompute};
 use binius_core::{
 	ValueVec,
 	constraint_system::{ConstraintSystem, InoutSegment},
@@ -127,7 +127,7 @@ fn bench_prove_and_verify(c: &mut Criterion) {
 
 		group.bench_function("prove", |b| {
 			let pool = BufferPool::new();
-			let alloc = &pool;
+			let compute = FastCompute::<P, _>::with_allocator(&pool);
 			b.iter(|| {
 				let mut prover_transcript = ProverTranscript::<StdChallenger>::default();
 
@@ -138,7 +138,7 @@ fn bench_prove_and_verify(c: &mut Criterion) {
 					claims(),
 					&subspace,
 					&mut prover_transcript,
-					&alloc,
+					&compute,
 				)
 			});
 		});
@@ -153,7 +153,7 @@ fn bench_prove_and_verify(c: &mut Criterion) {
 			claims(),
 			&subspace,
 			&mut prover_transcript,
-			&&BufferPool::new(),
+			&FastCompute::<P, _>::with_allocator(&BufferPool::new()),
 		);
 
 		let setup_verifier_transcript = prover_transcript.into_verifier();
@@ -245,6 +245,7 @@ fn bench_shift_phases(c: &mut Criterion) {
 
 	let g = build_combined_g();
 	let oblong_weights = subspace.lagrange_evals_buffer(prepared.r_zhat_prime);
+	let compute = FastCompute::<P>::new();
 	let Phase1Output {
 		r_j,
 		inner: inner_shift,
@@ -258,7 +259,7 @@ fn bench_shift_phases(c: &mut Criterion) {
 			oblong_weights.as_ref(),
 			prepared.batched_eval,
 			&mut transcript,
-			&GlobalAllocator,
+			&compute,
 		)
 	};
 	// The bit-index phases' rounds are not benchmarked; the last phase only needs the scalar they
@@ -300,7 +301,7 @@ fn bench_shift_phases(c: &mut Criterion) {
 					oblong_weights.as_ref(),
 					prepared.batched_eval,
 					&mut transcript,
-					&GlobalAllocator,
+					&compute,
 				)
 			},
 			BatchSize::SmallInput,
@@ -343,7 +344,7 @@ fn bench_shift_phases(c: &mut Criterion) {
 					r_j,
 					gamma,
 					&mut transcript,
-					&GlobalAllocator,
+					&compute,
 				)
 			},
 			BatchSize::SmallInput,

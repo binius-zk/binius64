@@ -5,6 +5,7 @@
 use std::{borrow::BorrowMut, marker::PhantomData};
 
 use binius_alloc::Allocator;
+use binius_compute_fast::FastCompute;
 use binius_field::{BinaryField, PackedField};
 use binius_hash_prover::ParallelHashSuite;
 use binius_iop::{
@@ -92,12 +93,12 @@ where
 	/// A mask hides a round oracle through the folding phase, and a pad hides the codeword symbols
 	/// the verifier opens. Hiding is therefore only as strong as this RNG, so it must be a
 	/// cryptographic one.
-	pub fn create_channel<Channel, A>(
-		&self,
+	pub fn create_channel<'a, Channel, A>(
+		&'a self,
 		channel: Channel,
 		rng: impl CryptoRng,
-		alloc: A,
-	) -> BaseFoldProverChannel<'_, F, P, NTT, Channel, A>
+		compute: &'a FastCompute<P, A>,
+	) -> BaseFoldProverChannel<'a, F, P, NTT, Channel, A>
 	where
 		Channel: MerkleIPProverChannel<F>,
 		A: Allocator,
@@ -109,7 +110,7 @@ where
 			&self.layouts,
 			self.fri_params.clone(),
 			rng,
-			alloc,
+			compute,
 		)
 	}
 
@@ -124,11 +125,11 @@ where
 	/// Panics if any configured oracle is ZK.
 	/// A ZK oracle would draw its mask from the fixed seed, which destroys the hiding property.
 	/// So this constructor refuses to build a channel that could mask deterministically.
-	pub fn create_channel_without_zk<Channel, A>(
-		&self,
+	pub fn create_channel_without_zk<'a, Channel, A>(
+		&'a self,
 		channel: Channel,
-		alloc: A,
-	) -> BaseFoldProverChannel<'_, F, P, NTT, Channel, A>
+		compute: &'a FastCompute<P, A>,
+	) -> BaseFoldProverChannel<'a, F, P, NTT, Channel, A>
 	where
 		Channel: MerkleIPProverChannel<F>,
 		A: Allocator,
@@ -140,7 +141,7 @@ where
 		);
 
 		// No mask is ever drawn, so the seed is arbitrary; reuse the seeded-RNG constructor.
-		self.create_channel(channel, StdRng::seed_from_u64(0), alloc)
+		self.create_channel(channel, StdRng::seed_from_u64(0), compute)
 	}
 
 	/// Creates a ZK prover channel over a transcript, for the common case.
@@ -148,14 +149,14 @@ where
 	/// The transcript may be owned or mutably borrowed.
 	/// It is wrapped in a [`ProverMerkleTranscriptChannel`] for the given hash suite.
 	/// That channel is then passed to [`Self::create_channel`].
-	/// `alloc` backs both the channel's working buffers and the nodes of every Merkle tree it
+	/// `compute` backs both the channel's working buffers and the nodes of every Merkle tree it
 	/// commits, so one pool serves the whole opening.
-	pub fn create_channel_from_transcript<H, Challenger_, T, A>(
-		&self,
+	pub fn create_channel_from_transcript<'a, H, Challenger_, T, A>(
+		&'a self,
 		transcript: T,
 		rng: impl CryptoRng,
-		alloc: A,
-	) -> TranscriptBaseFoldProverChannel<'_, F, P, NTT, T, Challenger_, H, A>
+		compute: &'a FastCompute<P, A>,
+	) -> TranscriptBaseFoldProverChannel<'a, F, P, NTT, T, Challenger_, H, A>
 	where
 		H: ParallelHashSuite,
 		Challenger_: Challenger,
@@ -166,10 +167,10 @@ where
 		self.create_channel(
 			ProverMerkleTranscriptChannel::with_merkle_prover(
 				transcript,
-				BinaryMerkleTreeProver::with_allocator(alloc),
+				BinaryMerkleTreeProver::with_allocator(compute.alloc()),
 			),
 			rng,
-			alloc,
+			compute,
 		)
 	}
 
@@ -177,11 +178,11 @@ where
 	///
 	/// The transcript handling matches [`Self::create_channel_from_transcript`]; the channel is
 	/// built with [`Self::create_channel_without_zk`] and panics under the same conditions.
-	pub fn create_channel_without_zk_from_transcript<H, Challenger_, T, A>(
-		&self,
+	pub fn create_channel_without_zk_from_transcript<'a, H, Challenger_, T, A>(
+		&'a self,
 		transcript: T,
-		alloc: A,
-	) -> TranscriptBaseFoldProverChannel<'_, F, P, NTT, T, Challenger_, H, A>
+		compute: &'a FastCompute<P, A>,
+	) -> TranscriptBaseFoldProverChannel<'a, F, P, NTT, T, Challenger_, H, A>
 	where
 		H: ParallelHashSuite,
 		Challenger_: Challenger,
@@ -192,9 +193,9 @@ where
 		self.create_channel_without_zk(
 			ProverMerkleTranscriptChannel::with_merkle_prover(
 				transcript,
-				BinaryMerkleTreeProver::with_allocator(alloc),
+				BinaryMerkleTreeProver::with_allocator(compute.alloc()),
 			),
-			alloc,
+			compute,
 		)
 	}
 }

@@ -18,6 +18,7 @@
 //! [Soukhanov25]: <https://eprint.iacr.org/2025/946>
 
 use binius_alloc::Allocator;
+use binius_compute_fast::FastCompute;
 use binius_field::{BinaryField, Divisible, PackedField};
 use binius_ip_prover::logup_star::{self as reduction, LogupTableOutput, witness};
 pub use binius_ip_prover::logup_star::{Looker, TableLookup};
@@ -61,7 +62,7 @@ pub struct LogupProof<F> {
 ///   multilinear and the lookers that read it.
 /// * `channel` - The IOP prover channel, whose next `tables.len()` oracles have message lengths
 ///   `2^m` in table order.
-/// * `alloc` - The allocator the witnesses are drawn from.
+/// * `compute` - The compute backend the witnesses are drawn from.
 ///
 /// # Preconditions
 ///
@@ -71,7 +72,7 @@ pub struct LogupProof<F> {
 pub fn prove<'a, F, P, Channel, A>(
 	tables: impl IntoIterator<Item = reduction::TableLookup<'a, P>>,
 	channel: &mut Channel,
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 ) -> LogupProof<F>
 where
 	F: BinaryField<Underlier: Divisible<u64>>,
@@ -79,6 +80,7 @@ where
 	Channel: IOPProverChannel<P, A>,
 	A: Allocator,
 {
+	let alloc = compute.alloc_ref();
 	// The tables are walked several times — to build the witnesses, to run the reduction, and to
 	// open the commitments — so the iterator is materialized once here.
 	let tables = tables.into_iter().collect::<Vec<_>>();
@@ -105,8 +107,14 @@ where
 		.iter()
 		.map(FieldBuffer::as_view)
 		.collect::<Vec<_>>();
-	let output =
-		reduction::prove_reduction(alloc, gamma, &tables, numerators, &pushforward_slices, channel);
+	let output = reduction::prove_reduction(
+		compute,
+		gamma,
+		&tables,
+		numerators,
+		&pushforward_slices,
+		channel,
+	);
 
 	// Open each pushforward relation through the channel; a deferring channel (e.g. BaseFold)
 	// batches them with every other queued relation in `finish()`.
@@ -168,7 +176,7 @@ pub struct LogupTransparentProof<F> {
 pub fn prove_transparent<'a, F, P, Channel, A>(
 	tables: impl IntoIterator<Item = reduction::TableLookup<'a, P>>,
 	channel: &mut Channel,
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 ) -> LogupTransparentProof<F>
 where
 	F: BinaryField<Underlier: Divisible<u64>>,
@@ -176,6 +184,7 @@ where
 	Channel: IOPProverChannel<P, A>,
 	A: Allocator,
 {
+	let alloc = compute.alloc_ref();
 	let tables = tables.into_iter().collect::<Vec<_>>();
 
 	// Sample gamma, build the witnesses, then commit every Y before the reduction, exactly as
@@ -194,7 +203,7 @@ where
 		.map(FieldBuffer::as_view)
 		.collect::<Vec<_>>();
 	let output = reduction::prove_reduction_transparent(
-		alloc,
+		compute,
 		gamma,
 		&tables,
 		numerators,
@@ -230,7 +239,6 @@ where
 mod tests {
 	use std::iter;
 
-	use binius_alloc::GlobalAllocator;
 	use binius_field::{
 		BinaryField1b, ExtensionField, Field, PackedGhash1x128b,
 		arch::{OptimalB128, OptimalPackedB128},
@@ -489,11 +497,12 @@ mod tests {
 			.collect::<Vec<_>>();
 
 		// Prove: commit every Y, run the reduction, then open them as the caller would.
+		let compute = FastCompute::<P>::new();
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 		let mut prover_channel =
 			NaiveProverChannel::<F, _>::new(&mut prover_transcript, specs.clone());
 		let prover_proof =
-			prove::<F, P, _, _>(prover_tables(&tables), &mut prover_channel, &GlobalAllocator);
+			prove::<F, P, _, _>(prover_tables(&tables), &mut prover_channel, &compute);
 		prover_channel.finish();
 
 		// Verify: receive every Y, run the reduction, then open the pushforward relations.
@@ -521,14 +530,12 @@ mod tests {
 			.map(|table| OracleSpec::new(1 << table.values.log_len()))
 			.collect::<Vec<_>>();
 
+		let compute = FastCompute::<P>::new();
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 		let mut prover_channel =
 			NaiveProverChannel::<F, _>::new(&mut prover_transcript, specs.clone());
-		let prover_proof = prove_transparent::<F, P, _, _>(
-			prover_tables(&tables),
-			&mut prover_channel,
-			&GlobalAllocator,
-		);
+		let prover_proof =
+			prove_transparent::<F, P, _, _>(prover_tables(&tables), &mut prover_channel, &compute);
 		prover_channel.finish();
 
 		let mut verifier_transcript = prover_transcript.into_verifier();
@@ -618,11 +625,12 @@ mod tests {
 		// Prove a false statement by perturbing the looked-up evaluation.
 		tables[0].lookers[0].eval_claim += F::ONE;
 
+		let compute = FastCompute::<P>::new();
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 		let mut prover_channel =
 			NaiveProverChannel::<F, _>::new(&mut prover_transcript, specs.clone());
 		let _prover_proof =
-			prove::<F, P, _, _>(prover_tables(&tables), &mut prover_channel, &GlobalAllocator);
+			prove::<F, P, _, _>(prover_tables(&tables), &mut prover_channel, &compute);
 		prover_channel.finish();
 
 		// The reduction's product check must surface the inconsistency as a verification failure.
@@ -665,17 +673,17 @@ mod tests {
 		let prover_compiler =
 			BaseFoldProverCompiler::<BP, _>::from_verifier_compiler(&verifier_compiler, ntt);
 
+		let compute = FastCompute::<BP>::new();
 		let mut prover_transcript = ProverTranscript::new(Chal::default());
 		let mut prover_channel = prover_compiler
 			.create_channel_from_transcript::<StdHashSuite, Chal, _, _>(
 				&mut prover_transcript,
 				StdRng::seed_from_u64(8),
-				GlobalAllocator,
+				&compute,
 			);
 
-		let alloc = GlobalAllocator;
 		let prover_proof =
-			prove_transparent::<F, BP, _, _>(prover_tables(tables), &mut prover_channel, &alloc);
+			prove_transparent::<F, BP, _, _>(prover_tables(tables), &mut prover_channel, &compute);
 		prover_channel.finish();
 
 		// Verify: receive the pushforwards, run the reduction, open both relations for real.
@@ -718,18 +726,18 @@ mod tests {
 		let prover_compiler =
 			BaseFoldProverCompiler::<BP, _>::from_verifier_compiler(&verifier_compiler, ntt);
 
+		let compute = FastCompute::<BP>::new();
 		let mut prover_transcript = ProverTranscript::new(Chal::default());
 		let prover_channel_rng = StdRng::seed_from_u64(8);
 		let mut prover_channel = prover_compiler
 			.create_channel_from_transcript::<StdHashSuite, Chal, _, _>(
 				&mut prover_transcript,
 				prover_channel_rng,
-				GlobalAllocator,
+				&compute,
 			);
 
-		let alloc = GlobalAllocator;
 		let prover_proof =
-			prove::<F, BP, _, _>(prover_tables(&tables), &mut prover_channel, &alloc);
+			prove::<F, BP, _, _>(prover_tables(&tables), &mut prover_channel, &compute);
 		prover_channel.finish();
 
 		// Verify: receive the pushforwards, run the reduction, open them through the real FRI

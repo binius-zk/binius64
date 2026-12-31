@@ -1,6 +1,7 @@
 // Copyright 2026 The Binius Developers
 
 use binius_alloc::BufferPool;
+use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{Ghash128b, Random, arch::OptimalPackedB128};
 use binius_prover::protocols::binmul::prove;
@@ -61,7 +62,7 @@ fn bench_binmul_prove(c: &mut Criterion) {
 		group.bench_function(format!("n_vars={log_n}"), |b| {
 			let (a_lo, a_hi, b_lo, b_hi, c_lo, c_hi) = random_witness(&mut rng, log_n);
 			let pool = BufferPool::new();
-			let alloc = &pool;
+			let compute = FastCompute::<P, _>::with_allocator(&pool);
 
 			b.iter_batched_ref(
 				|| ProverTranscript::new(StdChallenger::default()),
@@ -69,7 +70,7 @@ fn bench_binmul_prove(c: &mut Criterion) {
 					prove::<_, F, P, _>(
 						[&a_lo, &a_hi, &b_lo, &b_hi, &c_lo, &c_hi],
 						transcript,
-						&alloc,
+						&compute,
 					)
 				},
 				BatchSize::SmallInput,

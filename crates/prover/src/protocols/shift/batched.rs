@@ -5,7 +5,7 @@
 use std::iter;
 
 use binius_alloc::Allocator;
-use binius_compute_fast::BitAxisFolder;
+use binius_compute_fast::{BitAxisFolder, FastCompute};
 use binius_core::word::Word;
 use binius_field::{BinaryField, PackedField};
 use binius_ip_prover::channel::IPProverChannel;
@@ -44,7 +44,7 @@ use crate::chip::witness::{FoldedWitness, FoldedWord};
 /// - `claims`: the operand evaluation claim of each operation.
 /// - `domain_subspace`: the univariate evaluation domain.
 /// - `channel`: the prover channel driving the interactive protocol.
-/// - `alloc`: the allocator backing the reduction's intermediate buffers.
+/// - `compute`: the compute backend backing the reduction's intermediate buffers.
 ///
 /// # Returns
 /// The final challenges with the reduced witness evaluation, and the wiring multilinear's
@@ -56,7 +56,7 @@ pub fn prove<F, P, Channel, A>(
 	claims: OperandClaims<F>,
 	domain_subspace: &BinarySubspace<F>,
 	channel: &mut Channel,
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 ) -> ShiftOutput<F>
 where
 	F: BinaryField,
@@ -64,6 +64,8 @@ where
 	Channel: IPProverChannel<F>,
 	A: Allocator,
 {
+	let alloc = compute.alloc_ref();
+
 	// One batching coefficient per operation, drawn from the channel.
 	// SOUNDNESS: `prepare` draws in the order the verifier draws in; do not reorder it.
 	let prepared = claims.prepare(channel);
@@ -85,6 +87,7 @@ where
 	// The oblong weights, which phase 1 pushes through both shift slots and phase 3 runs its rounds
 	// over directly.
 	let oblong_weights = domain_subspace.lagrange_evals_buffer(prepared.r_zhat_prime);
+	let scalar_compute = FastCompute::<F, _>::with_allocator(compute.alloc());
 	let Phase1Output {
 		r_j,
 		inner: inner_shift,
@@ -92,7 +95,12 @@ where
 		psi,
 		gamma,
 		g_eval,
-	} = g.run_phase_1_sumcheck(oblong_weights.as_ref(), prepared.batched_eval, channel, alloc);
+	} = g.run_phase_1_sumcheck(
+		oblong_weights.as_ref(),
+		prepared.batched_eval,
+		channel,
+		&scalar_compute,
+	);
 
 	// Phases 2 and 3 bind the two bit indices the shift indicators chain through, working back up
 	// the chain — see the single-instance prover for what each run carries.
@@ -103,7 +111,7 @@ where
 		g_eval,
 	);
 	debug_assert_eq!(inner.beta(), gamma);
-	let inner_output = inner.prove(channel, alloc);
+	let inner_output = inner.prove(channel, compute);
 
 	let outer = ShiftIndSumcheck::<P, _>::new(
 		alloc,
@@ -117,7 +125,7 @@ where
 		ind_eval,
 		eval: epsilon,
 		point: _,
-	} = outer.prove(channel, alloc);
+	} = outer.prove(channel, compute);
 	// The monster multilinear is scaled by the three bit-index factors the two runs reduced.
 	let shift_ind_eval = weights_eval * ind_eval * inner_output.ind_eval;
 
@@ -146,7 +154,7 @@ where
 		r_j,
 		epsilon,
 		channel,
-		alloc,
+		compute,
 	)
 }
 
@@ -374,6 +382,7 @@ mod tests {
 		.concat();
 
 		// Prove.
+		let compute = FastCompute::<P>::new();
 		let mut prover_transcript = ProverTranscript::<StdChallenger>::default();
 		let prover_output = prove::<B128, P, _, _>(
 			&key_collection,
@@ -386,7 +395,7 @@ mod tests {
 			},
 			&domain_subspace,
 			&mut prover_transcript,
-			&GlobalAllocator,
+			&compute,
 		);
 
 		// The full reduction sends this after the public segment's evaluation claim; driving the

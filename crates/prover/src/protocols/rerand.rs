@@ -7,7 +7,7 @@
 use std::iter;
 
 use binius_alloc::Allocator;
-use binius_compute_fast::BitAxisFolder;
+use binius_compute_fast::{BitAxisFolder, FastCompute};
 use binius_core::word::Word;
 use binius_field::{BinaryField, PackedField};
 use binius_ip_prover::{
@@ -56,7 +56,7 @@ pub fn prove<F, P, Channel, A>(
 	lagrange: &[F],
 	operands: &[OperandWitness<'_, F>],
 	channel: &mut Channel,
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 ) -> RerandOutput<F>
 where
 	F: BinaryField,
@@ -65,6 +65,7 @@ where
 	A: Allocator,
 {
 	let _scope = tracing::debug_span!("BitAnd batched sumcheck").entered();
+	let alloc = compute.alloc_ref();
 
 	// ponytail: ten columns in the sumcheck where two theta-combined tables would do (spec §4.7.1).
 	// Combine them only if this sumcheck shows in a profile.
@@ -215,12 +216,13 @@ mod tests {
 			.iter()
 			.map(Reduction::witness)
 			.collect::<Vec<_>>();
+		let compute = FastCompute::<OptimalPackedB128>::new();
 		let mut transcript = ProverTranscript::new(StdChallenger::default());
 		let output = bitand::prove::<_, B128, OptimalPackedB128, _, _>(
 			columns,
 			&operands,
 			&mut transcript,
-			&GlobalAllocator,
+			&compute,
 		);
 		(output, transcript.finalize())
 	}

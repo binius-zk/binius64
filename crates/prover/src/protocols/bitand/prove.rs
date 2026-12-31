@@ -4,6 +4,7 @@
 use std::ops::Deref;
 
 use binius_alloc::Allocator;
+use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{BinaryField, PackedField, Rijndael8b as B8};
 use binius_ip_prover::channel::IPProverChannel;
@@ -47,7 +48,7 @@ pub fn prove<A, F, PChallenge, Channel, Data>(
 	columns: [Data; 2],
 	operands: &[OperandWitness<'_, F>],
 	channel: &mut Channel,
-	alloc: &A,
+	compute: &FastCompute<PChallenge, A>,
 ) -> AndCheckOutput<F>
 where
 	A: Allocator,
@@ -86,14 +87,14 @@ where
 	let claim = prover.univariate_claim(z_challenge);
 
 	let bitand = tracing::debug_span!("Fold univariate round")
-		.in_scope(|| prover.fold::<PChallenge, _>(alloc, z_challenge));
+		.in_scope(|| prover.fold::<PChallenge, _>(compute, z_challenge));
 	// The operand columns fold over the 64-point domain: the skip domain less its top dimension.
 	let lagrange = prover_message_domain
 		.isomorphic::<F>()
 		.reduce_dim(Word::LOG_BITS)
 		.lagrange_evals(&z_challenge);
 	let rerand =
-		rerand::prove::<_, PChallenge, _, _>(bitand, claim, &lagrange, operands, channel, alloc);
+		rerand::prove::<_, PChallenge, _, _>(bitand, claim, &lagrange, operands, channel, compute);
 	AndCheckOutput {
 		z_challenge,
 		rerand,
@@ -104,7 +105,6 @@ where
 mod tests {
 	use std::{array, iter::repeat_with};
 
-	use binius_alloc::GlobalAllocator;
 	use binius_field::arch::OptimalPackedB128;
 	use binius_transcript::{ProverTranscript, VerifierTranscript};
 	use binius_verifier::{
@@ -142,13 +142,14 @@ mod tests {
 			};
 
 			// One proof per shape, each from a fresh transcript over the same challenger seed.
+			let compute = FastCompute::<OptimalPackedB128>::new();
 			let run = |columns: [Vec<Word>; 2]| {
 				let mut transcript = ProverTranscript::new(StdChallenger::default());
 				let output = prove::<_, B128, OptimalPackedB128, _, _>(
 					columns,
 					&[],
 					&mut transcript,
-					&GlobalAllocator,
+					&compute,
 				);
 				(output, transcript.finalize())
 			};

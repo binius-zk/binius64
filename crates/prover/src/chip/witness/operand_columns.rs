@@ -386,7 +386,7 @@ impl<'a> ValueWords<'a> {
 mod tests {
 	use assert_matches::assert_matches;
 	use binius_alloc::{BufferPool, GlobalAllocator};
-	use binius_compute_fast::BitAxisFolder;
+	use binius_compute_fast::{BitAxisFolder, FastCompute};
 	use binius_core::constraint_system::{AndConstraint, Shift, ShiftVariant, ValueVec};
 	use binius_field::{PackedGhash1x128b, Rijndael8b as B8};
 	use binius_frontend::{Circuit, CircuitBuilder, Wire};
@@ -1076,13 +1076,10 @@ mod tests {
 		let log_total = checked_log_2(a.len());
 
 		// Prover and verifier agree on the reduced claim over the batched columns.
+		let compute = FastCompute::<P>::new();
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
-		let prove_output = bitand::prove::<_, B128, P, _, _>(
-			[a, b],
-			&[],
-			&mut prover_transcript,
-			&GlobalAllocator,
-		);
+		let prove_output =
+			bitand::prove::<_, B128, P, _, _>([a, b], &[], &mut prover_transcript, &compute);
 
 		let mut verifier_transcript = prover_transcript.into_verifier();
 		let verify_output = verify_bitand_reduction(
@@ -1115,13 +1112,9 @@ mod tests {
 		let log_total = checked_log_2(a.len());
 
 		// Produce a faithful proof.
+		let compute = FastCompute::<P>::new();
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
-		let _ = bitand::prove::<_, B128, P, _, _>(
-			[a, b],
-			&[],
-			&mut prover_transcript,
-			&GlobalAllocator,
-		);
+		let _ = bitand::prove::<_, B128, P, _, _>([a, b], &[], &mut prover_transcript, &compute);
 		let mut proof = prover_transcript.finalize();
 
 		// Mutation: flip a bit in the prover's first message, the univariate round evaluations.
@@ -1175,8 +1168,9 @@ mod tests {
 				.collect();
 			let log_total = checked_log_2(a.len());
 
+			let compute = FastCompute::<P>::new();
 			let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
-			let prove_output = bitand::prove::<_, B128, P, _, _>(columns.as_slices(), &[], &mut prover_transcript, &GlobalAllocator);
+			let prove_output = bitand::prove::<_, B128, P, _, _>(columns.as_slices(), &[], &mut prover_transcript, &compute);
 
 			let mut verifier_transcript = prover_transcript.into_verifier();
 			let verify_output =

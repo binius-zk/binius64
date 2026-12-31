@@ -5,6 +5,7 @@
 use std::iter;
 
 use binius_alloc::Allocator;
+use binius_compute_fast::FastCompute;
 use binius_field::{Field, PackedField};
 use binius_ip::{mlecheck, sumcheck::RoundCoeffs};
 use binius_math::{
@@ -51,7 +52,7 @@ pub struct BatchProveOutput<F> {
 /// The verifier's `batch_verify_mle` samples it once per layer, before the round polynomials.
 /// The content rounds and the selector rounds reuse the same coefficient.
 fn reduce_layer<A, F, P, MP>(
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 	mut layer_provers: Vec<MP>,
 	eval_point: &[F],
 	k: usize,
@@ -83,10 +84,10 @@ where
 	);
 
 	let (reduced_halves, selector_columns) =
-		finish_and_transpose::<A, F, P, MP>(alloc, layer_provers, k);
+		finish_and_transpose::<A, F, P, MP>(compute, layer_provers, k);
 
 	let merged_evals = prove_selector_rounds(
-		alloc,
+		compute,
 		selector_columns,
 		eq_weights.as_ref(),
 		outer_coords,
@@ -162,7 +163,7 @@ fn prove_content_rounds<F, MP>(
 /// Both children of a padding slot are the zero fraction 0/1.
 /// So a slot past the last instance holds 0 in the numerator columns and 1 in the denominators.
 fn finish_and_transpose<A, F, P, MP>(
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 	layer_provers: Vec<MP>,
 	k: usize,
 ) -> (Vec<[F; 4]>, [FieldVec<P, A>; 4])
@@ -172,6 +173,7 @@ where
 	P: PackedField<Scalar = F>,
 	MP: MleCheckProver<F>,
 {
+	let alloc = compute.alloc_ref();
 	let reduced: Vec<[F; 4]> = layer_provers
 		.into_iter()
 		.map(|prover| {
@@ -209,7 +211,7 @@ where
 ///
 /// Returns the merged `[num_0, num_1, den_0, den_1]` evaluations at those challenges.
 fn prove_selector_rounds<'a, A, F, P>(
-	alloc: &'a A,
+	compute: &'a FastCompute<P, A>,
 	columns: [FieldVec<P, A>; 4],
 	eq_weights: &[F],
 	outer_coords: &[F],
@@ -239,7 +241,7 @@ where
 		.sum();
 
 	// The columns are freshly packed for this check, so the store owns them directly.
-	let mut selector_store = MleStore::new(k, alloc);
+	let mut selector_store = MleStore::new(k, compute.alloc_ref());
 	let selector_cols = columns.map(|column| selector_store.push_owned(column));
 	let (selector_num, selector_den) = frac_add_mle::evaluators::<F, P>(selector_cols);
 	let claims_with_evaluators: [(F, Box<dyn MleCheckRoundEvaluator<F, P> + 'a>); 2] = [
@@ -355,7 +357,7 @@ where
 	assert!(provers.len() <= (1 << k)); // precondition
 
 	let mut batch = PaddedBatch::new(provers);
-	let alloc = batch.alloc();
+	let compute = batch.compute();
 	let n_trees = batch.n_trees();
 
 	let mut claims = claimed_fractions;
@@ -366,7 +368,7 @@ where
 	for _ in 0..batch.n_layers() {
 		let layer_provers = batch.pop_layer(&claims, &eval_point[k..]);
 		let (next_claims, next_point) =
-			reduce_layer::<A, F, P, _>(alloc, layer_provers, &eval_point, k, channel);
+			reduce_layer::<A, F, P, _>(compute, layer_provers, &eval_point, k, channel);
 		claims = next_claims;
 		eval_point = next_point;
 	}
@@ -408,7 +410,7 @@ mod tests {
 	#[allow(clippy::type_complexity)]
 	fn unequal_depth_provers<'a, P: PackedField>(
 		rng: &mut impl rand::Rng,
-		alloc: &'a GlobalAllocator,
+		compute: &'a FastCompute<P, GlobalAllocator>,
 		depths: &[usize],
 	) -> (Vec<Witness<P>>, Vec<FracAddCircuit<'a, GlobalAllocator, P>>, Vec<Fraction<P::Scalar>>)
 	{
@@ -417,7 +419,7 @@ mod tests {
 				random_field_buffer::<P>(&mut *rng, depth),
 				random_field_buffer::<P>(&mut *rng, depth),
 			);
-			let (prover, sums) = FracAddCircuit::build(depth, alloc, witness.clone());
+			let (prover, sums) = FracAddCircuit::build(depth, compute, witness.clone());
 			assert_eq!(sums.num.log_len(), 0);
 			(witness, prover, sums.as_ref().map(|buffer| buffer.get(0)))
 		}))
@@ -450,13 +452,13 @@ mod tests {
 	/// tree's leaf claims and checks them against that tree's own witness.
 	fn test_unequal_depths_helper<P: PackedField>(depths: &[usize], seed: u64) {
 		let mut rng = StdRng::seed_from_u64(seed);
-		let alloc = GlobalAllocator;
+		let compute = FastCompute::<P>::new();
 
 		let k = log2_ceil_usize(depths.len());
 		let n_layers = *depths.iter().max().expect("depths is non-empty");
 
 		let (witnesses, provers, claimed_fractions) =
-			unequal_depth_provers::<P>(&mut rng, &alloc, depths);
+			unequal_depth_provers::<P>(&mut rng, &compute, depths);
 
 		// The verifier's input claim is the eq(selector)-weighted combination of the fractions.
 		let selector_point = random_scalars::<P::Scalar>(&mut rng, k);

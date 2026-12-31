@@ -35,7 +35,7 @@ fn rng() -> StdRng {
 	StdRng::seed_from_u64(0)
 }
 
-fn download<A: Allocator + Send>(
+fn download<A: Allocator>(
 	c: &FastCompute<P, A>,
 	v: &<FastCompute<P, A> as Compute<B128>>::FieldVec,
 ) -> Vec<B128> {
@@ -47,10 +47,7 @@ type FastCol<'s, A> = Column<
 	<FastCompute<P, A> as Compute<B128>>::FieldSlice<'s>,
 >;
 
-fn upload<'s, A: Allocator + Send>(
-	c: &FastCompute<P, A>,
-	cols: &[&Vec<B128>],
-) -> Vec<FastCol<'s, A>> {
+fn upload<'s, A: Allocator>(c: &FastCompute<P, A>, cols: &[&Vec<B128>]) -> Vec<FastCol<'s, A>> {
 	cols.iter()
 		.map(|col| Column::Owned(c.copy_field_from_host(col)))
 		.collect()
@@ -60,7 +57,7 @@ fn random_words(rng: &mut StdRng, n: usize) -> Vec<Word> {
 	(0..n).map(|_| Word::from_u64(rng.next_u64())).collect()
 }
 
-fn check_fold_pair_map_reduce<A: Allocator + Send>(
+fn check_fold_pair_map_reduce<A: Allocator>(
 	c: &FastCompute<P, A>,
 	log_ns: std::ops::RangeInclusive<usize>,
 ) {
@@ -108,7 +105,7 @@ fn check_fold_pair_map_reduce<A: Allocator + Send>(
 	}
 }
 
-fn run_ops_fast<A: Allocator + Send>(c: &FastCompute<P, A>) {
+fn run_ops_fast<A: Allocator>(c: &FastCompute<P, A>) {
 	let mut rng = rng();
 
 	// tensor_expand
@@ -196,7 +193,7 @@ fn ops_fast() {
 	run_ops_fast(&FastCompute::<P, _>::with_allocator(&pool));
 }
 
-fn run_log_width_boundary<A: Allocator + Send>(c: &FastCompute<P, A>) {
+fn run_log_width_boundary<A: Allocator>(c: &FastCompute<P, A>) {
 	let width = P::LOG_WIDTH;
 	check_fold_pair_map_reduce(c, 1..=width + 3);
 	// Past the chunk size, so the eq suffix is folded by the reduce tree.
@@ -249,7 +246,7 @@ fn malformed_composition_arity_panics() {
 	c.exec(c.fold_pair_map_reduce(&mut cols, None, None, &comps));
 }
 
-fn run_sumcheck_fast<A: Allocator + Send>(c: &FastCompute<P, A>) {
+fn run_sumcheck_fast<A: Allocator>(c: &FastCompute<P, A>) {
 	let n = 10;
 	let mut rng = rng();
 
@@ -392,7 +389,7 @@ fn bufs(i: &Inst) -> Vec<FieldBuffer<P>> {
 	i.cols.iter().map(|c| FieldBuffer::from_values(c)).collect()
 }
 
-fn fast_prover<'a, A: Allocator + Send>(
+fn fast_prover<'a, A: Allocator>(
 	c: &'a FastCompute<P, A>,
 	lent: Option<&'a <FastCompute<P, A> as Compute<B128>>::FieldVec>,
 	i: &Inst,
@@ -414,7 +411,7 @@ fn fast_prover<'a, A: Allocator + Send>(
 	ComputeMleCheckProver::new(c, cols.collect(), claims, i.point.clone())
 }
 
-fn fast_evals<'a, A: Allocator + Send>(
+fn fast_evals<'a, A: Allocator>(
 	c: &'a FastCompute<P, A>,
 	i: &Inst,
 ) -> impl MleCheckProver<B128> + 'a {
@@ -431,7 +428,7 @@ fn fast_evals<'a, A: Allocator + Send>(
 	ComputeMleCheckProver::new(c, cols.collect(), claims, i.point.clone())
 }
 
-fn run_mlecheck_single_matches_shared_prover<A: Allocator + Send>(c: &FastCompute<P, A>) {
+fn run_mlecheck_single_matches_shared_prover<A: Allocator>(c: &FastCompute<P, A>) {
 	let alloc = GlobalAllocator;
 	for (n, evals, lent) in [
 		(1, true, true),
@@ -487,7 +484,7 @@ fn run_batched(
 	(transcript.finalize(), out.multilinear_evals.concat(), out.challenges)
 }
 
-fn run_mlecheck_batched_matches_shared_prover<A: Allocator + Send>(c: &FastCompute<P, A>) {
+fn run_mlecheck_batched_matches_shared_prover<A: Allocator>(c: &FastCompute<P, A>) {
 	let alloc = GlobalAllocator;
 	let (l, r) = (inst(9, 1), inst(7, 2));
 	let (lb, rb) = (bufs(&l), bufs(&r));
