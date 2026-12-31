@@ -208,7 +208,10 @@ impl<F: BinaryField> Compute<F> for FakeDeviceCompute<F> {
 		})
 	}
 
-	fn tensor_expand<'a>(&self, point: &'a [F]) -> Lazy<'a, FakeVec> {
+	fn tensor_expand<'a>(&self, point: &'a [F]) -> Lazy<'a, FakeVec>
+	where
+		Self: 'a,
+	{
 		let arena = self.arena.clone();
 		Box::new(move || {
 			let mut arena = launch(&arena);
@@ -230,7 +233,10 @@ impl<F: BinaryField> Compute<F> for FakeDeviceCompute<F> {
 		})
 	}
 
-	fn evaluate_multilinear<'a>(&self, mle: FakeSlice<'a>, point: &'a [F]) -> Lazy<'a, F> {
+	fn evaluate_multilinear<'a>(&self, mle: FakeSlice<'a>, point: &'a [F]) -> Lazy<'a, F>
+	where
+		Self: 'a,
+	{
 		let arena = self.arena.clone();
 		Box::new(move || {
 			let mut arena = launch(&arena);

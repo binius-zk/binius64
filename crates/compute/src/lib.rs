@@ -355,7 +355,9 @@ pub trait Compute<F: BinaryField>: Sync {
 	/// # Returns
 	///
 	/// A future yielding an owned [`FieldVec`](Self::FieldVec) of length $2^n$.
-	fn tensor_expand<'a>(&self, point: &'a [F]) -> Self::Future<'a, Self::FieldVec>;
+	fn tensor_expand<'a>(&self, point: &'a [F]) -> Self::Future<'a, Self::FieldVec>
+	where
+		Self: 'a;
 
 	/// Computes the inner product of two equal-length field slices.
 	///
@@ -419,7 +421,9 @@ pub trait Compute<F: BinaryField>: Sync {
 		&self,
 		mle: Self::FieldSlice<'a>,
 		point: &'a [F],
-	) -> Self::Future<'a, F>;
+	) -> Self::Future<'a, F>
+	where
+		Self: 'a;
 
 	/// Contracts the bit axis of a word slice by linearly combining each word's bits with
 	/// `weights`.

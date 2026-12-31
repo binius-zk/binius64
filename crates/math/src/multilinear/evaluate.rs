@@ -5,14 +5,14 @@
 
 use std::ops::{Deref, DerefMut};
 
-use binius_alloc::BufferData;
+use binius_alloc::{Allocator, BufferData, CollectIntoAllocVec, GlobalAllocator};
 use binius_field::{Field, PackedField, field::FieldOps};
 use binius_utils::rayon::prelude::*;
 
 use crate::{
 	FieldBuffer,
 	inner_product::inner_product_buffers,
-	multilinear::{eq::eq_ind_partial_eval, fold::fold_highest_var_inplace},
+	multilinear::{eq::eq_ind_partial_eval_in, fold::fold_highest_var_inplace},
 };
 
 /// Evaluates a multilinear polynomial at a point, leaving the coefficients in place.
@@ -30,6 +30,25 @@ where
 	P: PackedField<Scalar = F>,
 	Data: Deref<Target = [P]>,
 {
+	evaluate_in(&GlobalAllocator, evals, point)
+}
+
+/// Evaluates a multilinear polynomial at a point, drawing scratch buffers from `alloc`.
+///
+/// Backed by a pool, the equality-indicator expansion and residual buffer are recycled rather
+/// than freshly allocated on the global heap. Memory used is on the order of the square root of
+/// the coefficient count.
+///
+/// ## Preconditions
+///
+/// * the point must hold one coordinate per variable of the polynomial
+pub fn evaluate_in<A, F, P, Data>(alloc: &A, evals: &FieldBuffer<P, Data>, point: &[F]) -> F
+where
+	A: Allocator,
+	F: Field,
+	P: PackedField<Scalar = F>,
+	Data: Deref<Target = [P]>,
+{
 	assert_eq!(
 		point.len(),
 		evals.log_len(),
@@ -40,7 +59,7 @@ where
 	// Expanding only that half costs memory on the order of the square root of the whole.
 	let first_half_len = (point.len() / 2).max(P::LOG_WIDTH).min(point.len());
 	let (first_coords, remaining_coords) = point.split_at(first_half_len);
-	let eq_tensor = eq_ind_partial_eval::<P>(first_coords);
+	let eq_tensor = eq_ind_partial_eval_in::<A, P>(alloc, first_coords);
 
 	// With nothing left over the expansion covers every variable, so one pairing finishes.
 	if remaining_coords.is_empty() {
@@ -49,12 +68,14 @@ where
 
 	// Otherwise each chunk pairs with the expansion, and the resulting scalars are the
 	// residual multilinear over the coordinates not yet used.
+	// Bind a shared view before entering the parallel closure because `A::Vec<P>` is not `Sync`.
+	let eq_view = eq_tensor.as_view();
 	let scalars = evals
 		.par_chunks(first_half_len)
-		.map(|chunk| inner_product_buffers(&chunk, &eq_tensor))
-		.collect::<Vec<_>>();
+		.map(|chunk| inner_product_buffers(&chunk, &eq_view))
+		.collect_into_alloc_vec(alloc);
 
-	evaluate_inplace(FieldBuffer::<P>::from_values(&scalars), remaining_coords)
+	evaluate_inplace(FieldBuffer::<P, _>::from_values_in(alloc, &scalars), remaining_coords)
 }
 
 /// Evaluates a multilinear polynomial at a point, consuming the coefficients.
@@ -126,6 +147,7 @@ mod tests {
 	use super::*;
 	use crate::{
 		inner_product::inner_product_par,
+		multilinear::eq::eq_ind_partial_eval,
 		test_utils::{
 			B128, Packed128b, index_to_hypercube_point, random_field_buffer, random_scalars,
 		},
@@ -208,6 +230,22 @@ mod tests {
 			let [x0, x1, x2] = [coord_vals[0], coord_vals[1], coord_vals[2]];
 			let [y0, y1, y2] = [evals[0], evals[1], evals[2]];
 			assert_eq!((y2 - y0) * (x1 - x0), (y1 - y0) * (x2 - x0));
+		}
+	}
+
+	#[test]
+	fn evaluate_in_with_pool_matches_evaluate() {
+		let pool = binius_alloc::BufferPool::new();
+		let mut rng = StdRng::seed_from_u64(0);
+
+		for n_vars in [0, P::LOG_WIDTH - 1, P::LOG_WIDTH, 8] {
+			let buffer = random_field_buffer::<P>(&mut rng, n_vars);
+			let point = random_scalars::<F>(&mut rng, n_vars);
+			assert_eq!(
+				evaluate_in(&&pool, &buffer, &point),
+				evaluate(&buffer, &point),
+				"mismatch at n_vars={n_vars}"
+			);
 		}
 	}
 
