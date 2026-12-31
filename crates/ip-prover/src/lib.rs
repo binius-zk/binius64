@@ -21,6 +21,7 @@
 //!
 //! # Related crates
 //!
+//! - [`binius_compute`] - Lazy compute backend abstraction used by `sumcheck::compute`
 //! - [`binius_ip`] - Verifier-side IP implementations and shared data structures
 //! - `binius_iop_prover` - Higher-level IOP provers built on IP
 

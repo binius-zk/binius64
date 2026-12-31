@@ -3,12 +3,12 @@
 //! Gruen MLE-check of `a * b - c`: `SharedMleCheckProver` against `ComputeMleCheckProver`.
 
 use binius_alloc::BufferPool;
-use binius_compute::{BoundComposition, Column, Compute, mlecheck::ComputeMleCheckProver};
+use binius_compute::{BoundComposition, Column, Compute};
 use binius_compute_fast::FastCompute;
 use binius_field::{FieldOps, PackedField, arch::OptimalPackedB128};
 use binius_ip_prover::sumcheck::{
-	self, mle_store::MleStore, quadratic_mle_evaluator::QuadraticMleEvaluator,
-	round_evaluator::SharedMleCheckProver,
+	self, compute::ComputeMleCheckProver, mle_store::MleStore,
+	quadratic_mle_evaluator::QuadraticMleEvaluator, round_evaluator::SharedMleCheckProver,
 };
 use binius_math::{
 	FieldBuffer,

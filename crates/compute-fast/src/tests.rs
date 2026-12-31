@@ -1,10 +1,7 @@
 // Copyright 2026 The Binius Developers
 
 use binius_alloc::{Allocator, BufferPool, GlobalAllocator};
-use binius_compute::{
-	BoundComposition, Column, Composition, Compute, mlecheck::ComputeMleCheckProver, reference,
-	sumcheck,
-};
+use binius_compute::{BoundComposition, Column, Composition, Compute, reference};
 use binius_core::word::Word;
 use binius_field::{Field, Ghash128b as B128, arch::OptimalPackedB128};
 use binius_ip::sumcheck::verify;
@@ -12,6 +9,7 @@ use binius_ip_prover::sumcheck::{
 	MleToSumCheckDecorator, PaddedSumcheckDecorator,
 	batch::{batch_prove_and_write_evals, batch_prove_mle},
 	common::MleCheckProver,
+	compute::{self, ComputeMleCheckProver},
 	mle_store::MleStore,
 	multilinear_eval::MultilinearEvalEvaluator,
 	prove_single_mlecheck,
@@ -263,7 +261,7 @@ fn run_sumcheck_fast<A: Allocator + Send>(c: &FastCompute<P, A>) {
 
 	let mut transcript = Transcript::new(Default::default());
 	let (challenges, evals) =
-		sumcheck::prove(c, Composition::BivariateProduct, n, cols, claim, &mut transcript);
+		compute::prove(c, Composition::BivariateProduct, n, cols, claim, &mut transcript);
 	transcript.message().write_scalar_slice(&evals);
 	let mut verifier = transcript.into_verifier();
 	let output = verify(n, 2, claim, &mut verifier).unwrap();

@@ -1,8 +1,9 @@
 // Copyright 2026 The Binius Developers
 
-//! A simulated device: buffers live in a backend-owned arena and host code sees them only through
-//! explicit downloads. Dispatches directly on the closed [`crate::Composition`] enum and tracks
-//! host/device transfers, kernel launches, and hidden syncs.
+//! A simulated device backend for tests: buffers live in a backend-owned arena and host code
+//! sees them only through explicit downloads. Dispatches directly on the closed
+//! [`crate::Composition`] enum and tracks host/device transfers, kernel launches, and hidden syncs
+//! to validate device-memory API compatibility.
 
 // Every op holds the arena lock for its whole body by design.
 #![allow(clippy::significant_drop_tightening)]

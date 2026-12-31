@@ -16,7 +16,8 @@
 //! # Related crates
 //!
 //! - `binius-alloc`: [`Allocator`], [`BufferPool`], and [`GlobalAllocator`].
-//! - `binius-compute`: the [`Compute`] trait, `ReferenceCompute`, and prover drivers.
+//! - `binius-compute`: the [`Compute`] trait and `ReferenceCompute`.
+//! - `binius-ip-prover`: `Compute`-backed sumcheck and MLE-check provers.
 //! - `binius-math`: packed field buffers and multilinear operations.
 
 #![warn(rustdoc::missing_crate_level_docs)]

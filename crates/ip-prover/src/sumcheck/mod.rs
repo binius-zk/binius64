@@ -5,6 +5,7 @@ pub mod batch;
 pub mod bivariate_product_evaluator;
 pub mod bivariate_product_mle;
 pub mod common;
+pub mod compute;
 mod drive;
 pub mod eq_tracker;
 pub mod factored_multilinear;
