@@ -50,32 +50,26 @@
 //! [`BoundComposition`], letting custom CPU and GPU backends dispatch directly to precompiled,
 //! monomorphized kernels without runtime expression tracing or trait objects. Each composition
 //! returns its sampled round evaluations (`[R(1)]` for degree 1, `[R(1), R(inf)]` for degree 2),
-//! which the host interpolates with [`binius_ip_prover::sumcheck::round_evals::RoundEvals`].
+//! which the host interpolates with `binius_ip_prover::sumcheck::round_evals::RoundEvals`.
 //!
-//! # Backends and drivers
+//! # Backends
 //!
 //! - [`ReferenceCompute`]: single-threaded scalar backend over `Vec<F>` with no direct Rayon
 //!   dependency; other backend crates import its scalar helpers from [`mod@reference`].
-//! - [`sumcheck::prove`]: generic plain sumcheck driver.
-//! - [`mlecheck::ComputeMleCheckProver`]: implements `MleCheckProver<F>` over any [`Compute`]
-//!   backend, compatible with `binius-ip-prover` batching and decorators.
 //!
 //! # Related crates
 //!
 //! - `binius-compute-fast`: packed-field SIMD and Rayon CPU backend (`FastCompute`) and operation
 //!   benchmarks.
 //! - `binius-math`: multilinear helpers and packed field buffers.
-//! - `binius-ip` / `binius-ip-prover`: interactive polynomial protocol verifiers and CPU provers.
+//! - `binius-ip-prover`: interactive polynomial protocol provers, including `Compute`-backed
+//!   sumcheck and MLE-check provers in `binius_ip_prover::sumcheck::compute`.
 
 #![warn(rustdoc::missing_crate_level_docs)]
 
-// Kept internal as a reference simulated-device backend to validate device-memory API
-// compatibility.
-#[allow(dead_code)]
-mod fake;
-pub mod mlecheck;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod fake;
 pub mod reference;
-pub mod sumcheck;
 #[cfg(test)]
 mod tests;
 

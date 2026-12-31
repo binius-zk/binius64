@@ -1,23 +1,18 @@
 // Copyright 2026 The Binius Developers
 
-mod mlecheck;
-
 use binius_core::word::Word;
 use binius_field::{Field, Ghash128b as B128};
-use binius_ip::sumcheck::verify;
 use binius_math::{
 	FieldBuffer,
 	multilinear::{eq::eq_ind_partial_eval_scalars, evaluate::evaluate},
 	test_utils::random_scalars,
 };
-use binius_transcript::{ProverTranscript, fiat_shamir::HasherChallenger};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 use crate::{
 	BoundComposition, Column, Composition, Compute, ReferenceCompute,
 	fake::{ExecStats, FakeDeviceCompute},
-	mlecheck::ComputeMleCheckProver,
-	reference, sumcheck,
+	reference,
 };
 
 fn rng() -> StdRng {
@@ -245,118 +240,6 @@ fn wrong_length_fake_device() {
 #[test]
 fn ops_fake_device() {
 	run_ops(&FakeDeviceCompute::<B128>::default());
-}
-
-type Transcript = ProverTranscript<HasherChallenger<sha2::Sha256>>;
-
-/// Verifies the proof with the real verifier; returns the evaluation point (lowest variable
-/// first) and the verifier's reduced evaluation.
-fn verify_proof(
-	mut transcript: Transcript,
-	evals: &[B128],
-	challenges: &[B128],
-	degree: usize,
-	claim: B128,
-) -> (Vec<B128>, B128) {
-	transcript.message().write_scalar_slice(evals);
-	let mut verifier = transcript.into_verifier();
-	let output = verify(challenges.len(), degree, claim, &mut verifier).unwrap();
-	assert_eq!(output.challenges, challenges);
-	let mut point = output.challenges;
-	point.reverse();
-	(point, output.eval)
-}
-
-fn bivariate_product<C: Compute<B128>>(c: &C) {
-	let n = 10;
-	let mut rng = rng();
-	let a = random_scalars::<B128>(&mut rng, 1 << n);
-	let b = random_scalars::<B128>(&mut rng, 1 << n);
-	let claim = a.iter().zip(&b).map(|(&x, &y)| x * y).sum();
-	let cols = vec![c.copy_field_from_host(&a), c.copy_field_from_host(&b)];
-
-	let mut transcript = Transcript::new(Default::default());
-	let (challenges, evals) =
-		sumcheck::prove(c, Composition::BivariateProduct, n, cols, claim, &mut transcript);
-	let (point, eval) = verify_proof(transcript, &evals, &challenges, 2, claim);
-
-	assert_eq!(eval, evals[0] * evals[1]);
-	assert_eq!(evals[0], evaluate(&FieldBuffer::<B128>::from_values(&a), &point));
-	assert_eq!(evals[1], evaluate(&FieldBuffer::<B128>::from_values(&b), &point));
-}
-
-/// Gruen-factored MLE-check of `sum_x eq(point, x) (a b - c)` with a random, unsatisfied `c`.
-fn gruen_mlecheck<C: Compute<B128>>(c: &C) {
-	let n = 10;
-	let mut rng = rng();
-	let point = random_scalars::<B128>(&mut rng, n);
-	let [a, b, cc] = [0, 1, 2].map(|_| random_scalars::<B128>(&mut rng, 1 << n));
-	let eq = eq_ind_partial_eval_scalars(&point);
-	let claim: B128 = (0..1 << n).map(|i| eq[i] * (a[i] * b[i] - cc[i])).sum();
-	let prover = ComputeMleCheckProver::new(
-		c,
-		upload(c, &[&a, &b, &cc]),
-		vec![(claim, BoundComposition::mul_constraint([0, 1, 2]))],
-		point.clone(),
-	);
-
-	let mut transcript = Transcript::new(Default::default());
-	let output = binius_ip_prover::sumcheck::prove_single_mlecheck(prover, &mut transcript);
-	let (challenges, evals) = (output.challenges, output.multilinear_evals);
-	transcript.message().write_scalar_slice(&evals);
-	let mut verifier = transcript.into_verifier();
-	let output = binius_ip::mlecheck::verify(&point, 2, claim, &mut verifier).unwrap();
-	assert_eq!(output.challenges, challenges);
-	let mut rho = challenges;
-	rho.reverse();
-
-	// The verifier's eval has the eq factor stripped.
-	assert_eq!(output.eval, evals[0] * evals[1] - evals[2]);
-	for (col, eval) in [&a, &b, &cc].into_iter().zip(&evals) {
-		assert_eq!(*eval, evaluate(&FieldBuffer::<B128>::from_values(col), &rho));
-	}
-}
-
-#[test]
-fn sumcheck_reference() {
-	bivariate_product(&ReferenceCompute);
-	gruen_mlecheck(&ReferenceCompute);
-}
-
-/// Asserts one exec per round with no hidden syncs: `first` launches in the first round exec,
-/// `rest` in the others, and `last_launches` (one `fold_highest_var` per column) in the final
-/// fold-and-read exec.
-fn assert_rounds(per_exec: &[ExecStats], first: usize, rest: usize, last_launches: usize) {
-	let (last, rounds) = per_exec.split_last().unwrap();
-	assert!(per_exec.iter().all(|e| e.hidden_syncs == 0), "{per_exec:?}");
-	assert_eq!(rounds[0].launches, first);
-	assert!(rounds[1..].iter().all(|e| e.launches == rest), "{per_exec:?}");
-	assert_eq!(last.launches, last_launches);
-}
-
-#[test]
-fn sumcheck_fake_device_counts() {
-	let n = 10;
-	let device = FakeDeviceCompute::<B128>::default();
-	bivariate_product(&device);
-	let s = device.stats();
-	// Two uploads of 2^n; each round and the final read is one exec; no bulk copies after setup.
-	assert_eq!((s.h2d_calls, s.h2d_elems), (2, 2 << n));
-	assert_eq!(s.execs, n + 1);
-	assert_eq!(s.launches, n + 2);
-	assert_eq!((s.d2h_calls, s.d2h_elems), (n + 2, n * 2 + 2));
-	assert_rounds(&s.per_exec, 1, 1, 2);
-	println!("bivariate product: {s:?}");
-
-	let device = FakeDeviceCompute::<B128>::default();
-	gruen_mlecheck(&device);
-	let s = device.stats();
-	// Eq lives inside the op: one launch per round, like the plain sumcheck.
-	assert_eq!(s.execs, n + 1);
-	assert_eq!((s.h2d_calls, s.h2d_elems), (3, 3 << n));
-	assert_eq!(s.d2h_elems, n * 2 + 3);
-	assert_rounds(&s.per_exec, 1, 1, 3);
-	println!("gruen mlecheck: {s:?}");
 }
 
 #[test]

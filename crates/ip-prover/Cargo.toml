@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 binius-alloc = { path = "../alloc" }
+binius-compute = { path = "../compute" }
 binius-core = { path = "../core" }
 binius-field = { path = "../field" }
 binius-ip = { path = "../ip" }
@@ -21,6 +22,7 @@ itertools.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+binius-compute = { path = "../compute", features = ["test-utils"] }
 binius-math = { path = "../math", features = ["test-utils"] }
 criterion.workspace = true
 proptest.workspace = true
