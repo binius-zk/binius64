@@ -72,7 +72,7 @@ fn bench_mlecheck(criterion: &mut Criterion) {
 			);
 		});
 
-		let compute = FastCompute::<P>::new();
+		let compute = FastCompute::<P, _>::with_allocator(alloc);
 		group.bench_function(format!("fast_compute/n_vars={n_vars}"), |bench| {
 			bench.iter_batched(
 				|| {
