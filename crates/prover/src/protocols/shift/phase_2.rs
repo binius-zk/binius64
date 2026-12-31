@@ -4,7 +4,7 @@
 use std::{cmp::max, iter};
 
 use binius_alloc::Allocator;
-use binius_compute_fast::BitAxisFolder;
+use binius_compute_fast::{BitAxisFolder, FastCompute};
 use binius_core::word::Word;
 use binius_field::{BinaryField, Field, PackedField, WideMul};
 use binius_ip::sumcheck::{RoundCoeffs, SumcheckOutput};
@@ -48,7 +48,7 @@ use super::{
 /// - `shift_ind_eval`: the scalar weighting every shift key.
 /// - `epsilon`: the claim this phase's rounds prove.
 /// - `channel`: the prover channel the interactive rounds run over.
-/// - `alloc`: the allocator the intermediate buffers are drawn from.
+/// - `compute`: the compute backend the intermediate buffers are drawn from.
 ///
 /// `shift_ind_eval` is the product of the two indicator evaluations.
 /// Those are what the earlier bit-index phases reduced to.
@@ -66,7 +66,7 @@ pub(crate) fn prove_phase_2<F, P, Channel, A>(
 	shift_ind_eval: F,
 	epsilon: F,
 	channel: &mut Channel,
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 ) -> ShiftOutput<F>
 where
 	F: BinaryField,
@@ -74,6 +74,7 @@ where
 	Channel: IPProverChannel<F>,
 	A: Allocator,
 {
+	let alloc = compute.alloc_ref();
 	let Phase1Output {
 		r_j,
 		inner,
@@ -114,7 +115,7 @@ where
 		r_j,
 		epsilon,
 		channel,
-		alloc,
+		compute,
 	)
 }
 
@@ -261,7 +262,7 @@ pub fn run_sumcheck<F, P: PackedField<Scalar = F>, Channel: IPProverChannel<F>, 
 	r_j: Vec<F>,
 	gamma: F,
 	channel: &mut Channel,
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 ) -> ShiftOutput<F>
 where
 	F: BinaryField,
@@ -286,7 +287,8 @@ where
 	// standard prover.
 	let folded_witness = witness.fold(alpha);
 	let folded_monster = monster.fold(alpha);
-	let prover = bivariate_product_prover(alloc, [folded_witness, folded_monster], round_sum);
+	let prover =
+		bivariate_product_prover(compute.alloc_ref(), [folded_witness, folded_monster], round_sum);
 
 	let ProveSingleOutput {
 		multilinear_evals,

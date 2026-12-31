@@ -4,6 +4,7 @@
 use std::mem::MaybeUninit;
 
 use binius_alloc::{Allocator, VecLike};
+use binius_compute_fast::FastCompute;
 use binius_core::{
 	constraint_system::{ConstraintSystem, Operand, ValueVec},
 	word::Word,
@@ -78,7 +79,7 @@ impl MainIOPProver {
 		&self,
 		witness: &ValueVec,
 		channel: &mut Channel,
-		alloc: &A,
+		compute: &FastCompute<P, A>,
 	) -> Result<(), Error>
 	where
 		A: Allocator,
@@ -94,7 +95,7 @@ impl MainIOPProver {
 		let setup_guard = tracing::debug_span!("Prepare witness").entered();
 		// The oracle is the `n_witness_elems` the words fill, sent as its `2^⌈log2 n⌉` prefix view.
 		let witness_packed = pack_witness::<P, _>(
-			alloc,
+			compute.alloc_ref(),
 			log2_ceil_usize(self.n_witness_elems),
 			witness.non_public(),
 		)?;
@@ -125,11 +126,13 @@ impl MainIOPProver {
 				n_constraints = cs.imul_constraints.len()
 			)
 			.entered();
-			let mul_columns = tracing::debug_span!("Assemble columns")
-				.in_scope(|| build_operation_columns(&cs.imul_constraints, witness, alloc));
+			let mul_columns = tracing::debug_span!("Assemble columns").in_scope(|| {
+				build_operation_columns(&cs.imul_constraints, witness, compute.alloc_ref())
+			});
 
 			let [a, b, lo, hi] = &mul_columns;
-			let intmul_output = intmul::prove::<_, _, P, _>([a, b, lo, hi], &mut *channel, alloc)?;
+			let intmul_output =
+				intmul::prove::<_, _, P, _>([a, b, lo, hi], &mut *channel, compute)?;
 			drop(intmul_guard);
 			Some((mul_columns, intmul_output))
 		} else {
@@ -148,14 +151,15 @@ impl MainIOPProver {
 				n_constraints = cs.bmul_constraints.len()
 			)
 			.entered();
-			let binmul_columns = tracing::debug_span!("Assemble columns")
-				.in_scope(|| build_operation_columns(&cs.bmul_constraints, witness, alloc));
+			let binmul_columns = tracing::debug_span!("Assemble columns").in_scope(|| {
+				build_operation_columns(&cs.bmul_constraints, witness, compute.alloc_ref())
+			});
 
 			let [a_lo, a_hi, b_lo, b_hi, c_lo, c_hi] = &binmul_columns;
 			let binmul_output = binmul::prove::<_, _, P, _>(
 				[a_lo, a_hi, b_lo, b_hi, c_lo, c_hi],
 				&mut *channel,
-				alloc,
+				compute,
 			);
 			drop(binmul_guard);
 			Some((binmul_columns, binmul_output))
@@ -187,9 +191,10 @@ impl MainIOPProver {
 			rerand,
 		} = {
 			// Only the `A` and `B` columns are built; the reduction derives `C = A & B`.
-			let bitand_columns = tracing::debug_span!("Assemble columns")
-				.in_scope(|| build_operation_columns(&cs.and_constraints, witness, alloc));
-			bitand::prove::<_, B128, P, _, _>(bitand_columns, &operands, &mut *channel, alloc)
+			let bitand_columns = tracing::debug_span!("Assemble columns").in_scope(|| {
+				build_operation_columns(&cs.and_constraints, witness, compute.alloc_ref())
+			});
+			bitand::prove::<_, B128, P, _, _>(bitand_columns, &operands, &mut *channel, compute)
 		};
 		drop(bitand_guard);
 
@@ -224,7 +229,7 @@ impl MainIOPProver {
 			claims,
 			&subspace,
 			&mut *channel,
-			alloc,
+			compute,
 		);
 		drop(shift_guard);
 
@@ -236,7 +241,13 @@ impl MainIOPProver {
 
 		// Prove the public segment's evaluation claim, which the verifier's public-input check
 		// consumes.
-		ring_switch::prove_public_eval::<_, P, _>(alloc, witness.public(), r_j, r_y, &mut *channel);
+		ring_switch::prove_public_eval::<_, P, _>(
+			compute,
+			witness.public(),
+			r_j,
+			r_y,
+			&mut *channel,
+		);
 
 		// The wiring evaluation the verifier closes the shift check with, sent where it reads it:
 		// after the public segment's claim.
@@ -256,7 +267,7 @@ impl MainIOPProver {
 			rs_eq_ind,
 			sumcheck_claim,
 		} = ring_switch::prove(
-			alloc,
+			compute,
 			witness_packed.as_view(),
 			self.n_witness_elems,
 			witness_point,

@@ -5,7 +5,7 @@ use std::array;
 
 use binius_alloc::GlobalAllocator;
 use binius_circuits::{fixed_byte_vec::ByteVec, sha256::sha256_varlen};
-use binius_compute_fast::BitAxisFolder;
+use binius_compute_fast::{BitAxisFolder, FastCompute};
 use binius_core::{
 	constraint_system::{
 		AndConstraint, BmulConstraint, ConstraintSystem, ImulConstraint, InoutSegment, ValueVec,
@@ -396,6 +396,7 @@ fn test_shift_prove_and_verify() {
 		.concat();
 
 		// Create prover transcript and call the prover
+		let compute = FastCompute::<P>::new();
 		let mut prover_transcript = ProverTranscript::<StdChallenger>::default();
 
 		let prover_output = shift::prove::<_, P, _, _>(
@@ -409,7 +410,7 @@ fn test_shift_prove_and_verify() {
 			},
 			&subspace,
 			&mut prover_transcript,
-			&GlobalAllocator,
+			&compute,
 		);
 
 		// The full reduction sends this after the public segment's evaluation claim; driving the

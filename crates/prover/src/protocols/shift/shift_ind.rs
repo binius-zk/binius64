@@ -5,6 +5,7 @@
 //! partial evaluations they run over.
 
 use binius_alloc::Allocator;
+use binius_compute_fast::FastCompute;
 use binius_core::{ShiftVariant, word::Word};
 use binius_field::{BinaryField, FieldOps, PackedField};
 use binius_ip_prover::{
@@ -202,7 +203,11 @@ impl<F: BinaryField, P: PackedField<Scalar = F>, A: Allocator> ShiftIndSumcheck<
 	}
 
 	/// Proves the [`Word::LOG_BITS`] rounds binding the bit index.
-	pub fn prove(self, channel: &mut impl IPProverChannel<F>, alloc: &A) -> ShiftIndOutput<F> {
+	pub fn prove(
+		self,
+		channel: &mut impl IPProverChannel<F>,
+		compute: &FastCompute<P, A>,
+	) -> ShiftIndOutput<F> {
 		let Self {
 			scaled_weights,
 			shift_ind,
@@ -210,7 +215,8 @@ impl<F: BinaryField, P: PackedField<Scalar = F>, A: Allocator> ShiftIndSumcheck<
 			beta,
 		} = self;
 
-		let prover = bivariate_product_prover(alloc, [scaled_weights, shift_ind], beta);
+		let prover =
+			bivariate_product_prover(compute.alloc_ref(), [scaled_weights, shift_ind], beta);
 		let ProveSingleOutput {
 			multilinear_evals,
 			mut challenges,

@@ -1,10 +1,10 @@
 // Copyright 2025 Irreducible Inc.
 // Copyright 2026 The Binius Developers
 
-use std::{iter, marker::PhantomData};
+use std::iter;
 
 use binius_alloc::Allocator;
-use binius_compute_fast::BitAxisFolder;
+use binius_compute_fast::{BitAxisFolder, FastCompute};
 use binius_core::word::Word;
 use binius_field::{BinaryField, Divisible, PackedField};
 use binius_iop_prover::{
@@ -70,7 +70,7 @@ use crate::fold_word::WordAxisFolder;
 pub fn prove<A, F, P, Channel>(
 	columns: [&[Word]; 4],
 	channel: &mut Channel,
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 ) -> Result<IntMulOutput<F>, Error>
 where
 	A: Allocator,
@@ -81,29 +81,23 @@ where
 	let [a, b, lo, hi] = columns;
 
 	let witness = tracing::debug_span!("Build IntMul witness")
-		.in_scope(|| Witness::<_, P>::new(alloc, a, b, lo, hi))?;
+		.in_scope(|| Witness::<_, P>::new(compute, a, b, lo, hi))?;
 
-	let mut prover = IntMulProver::new(channel, alloc);
+	let mut prover = IntMulProver::new(channel, compute);
 	Ok(prover.prove(witness))
 }
 
 /// A helper structure that encapsulates the prover channel for the integer multiplication
 /// protocol.
 pub struct IntMulProver<'a, 'alloc, A: Allocator, P, Channel> {
-	_p_marker: PhantomData<P>,
-
 	channel: &'a mut Channel,
-	/// Pool the GKR working buffers are drawn from.
-	alloc: &'alloc A,
+	/// Compute backend the GKR working buffers are drawn from.
+	compute: &'alloc FastCompute<P, A>,
 }
 
 impl<'a, 'alloc, A: Allocator, P, Channel> IntMulProver<'a, 'alloc, A, P, Channel> {
-	pub const fn new(channel: &'a mut Channel, alloc: &'alloc A) -> Self {
-		Self {
-			_p_marker: PhantomData,
-			channel,
-			alloc,
-		}
+	pub const fn new(channel: &'a mut Channel, compute: &'alloc FastCompute<P, A>) -> Self {
+		Self { channel, compute }
 	}
 }
 
@@ -241,7 +235,7 @@ where
 		c_hi_exponents: &[Word],
 		table: FieldSlice<'_, P>,
 	) -> IntMulOutput<F> {
-		let alloc = self.alloc;
+		let alloc = self.compute.alloc_ref();
 		let n_vars = b_eval_point.len();
 		assert_eq!(phase_4_output.eval_point.len(), n_vars);
 
@@ -299,7 +293,7 @@ where
 		let logup_proof = logup_star::prove_transparent(
 			[logup_star::TableLookup { table, lookers }],
 			self.channel,
-			self.alloc,
+			self.compute.alloc_ref(),
 		);
 		let [column_index_evals] = logup_proof.index_eval_claims.as_slice() else {
 			unreachable!("the reduction runs over the one power table")
@@ -484,7 +478,7 @@ where
 		c_eval_point: &[F],
 		c_root_eval: F,
 	) -> Phase3Output<F> {
-		let alloc = self.alloc;
+		let alloc = self.compute.alloc_ref();
 		let n_vars = selector.log_len();
 		assert!(
 			twisted_eval_points

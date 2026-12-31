@@ -9,6 +9,7 @@
 use std::{iter, marker::PhantomData, sync::Arc};
 
 use binius_alloc::BufferPool;
+use binius_compute_fast::FastCompute;
 use binius_core::constraint_system::{
 	InoutSegment,
 	m4::{ConstraintSystemM4, WitnessM4},
@@ -155,17 +156,21 @@ where
 		// Working buffers for this proof are drawn from the prover's pool, recycling blocks freed
 		// by earlier proofs. The inner IOP proof and the outer wrapper proof (run inside
 		// `finish`) share it via the `A = &BufferPool` allocator.
-		let alloc = &self.pool;
+		let compute = FastCompute::<P, _>::with_allocator(&self.pool);
 
 		// Create BaseFold prover channel and wrap with outer prover.
 		let basefold_channel = self
 			.basefold_compiler
-			.create_channel_from_transcript::<H, Challenger_, _, _>(transcript, &mut rng, alloc);
+			.create_channel_from_transcript::<H, Challenger_, _, _>(
+				transcript,
+				&mut rng,
+				compute.alloc(),
+			);
 		let mut wrapped_channel = ZKWrappedProverChannel::new(
 			basefold_channel,
 			&self.outer_iop_prover,
 			Arc::clone(&self.outer_layout),
-			&alloc,
+			compute.alloc_ref(),
 			&mut rng,
 			{
 				let inner_iop_verifier = &self.inner_iop_verifier;
@@ -195,7 +200,7 @@ where
 			.entered();
 
 			self.inner_iop_prover
-				.prove::<P, _, _>(witness, &mut wrapped_channel, &alloc)?;
+				.prove::<P, _, _>(witness, &mut wrapped_channel, &compute)?;
 		}
 
 		// Finish runs the outer spartan proof.

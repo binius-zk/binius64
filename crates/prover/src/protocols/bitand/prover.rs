@@ -4,7 +4,7 @@
 use std::ops::Deref;
 
 use binius_alloc::Allocator;
-use binius_compute_fast::BitAxisFolder;
+use binius_compute_fast::{BitAxisFolder, FastCompute};
 use binius_core::word::Word;
 use binius_field::{BinaryField, PackedField, Rijndael8b as B8};
 use binius_ip_prover::sumcheck::{common::MleCheckProver, quadratic_mlecheck_prover};
@@ -134,7 +134,7 @@ where
 	/// R₀(z) = ∑_{X₀,...,Xₙ₋₁ ∈ {0,1}} (A(z,X₀,...,Xₙ₋₁)·B(z,X₀,...,Xₙ₋₁) -
 	/// C(z,X₀,...,Xₙ₋₁))·eq(X₀,...,Xₙ₋₁; r₀,...,rₙ₋₁)
 	///
-	/// The folded columns are allocated in `alloc`, which the returned prover borrows.
+	/// The folded columns are allocated through `compute`, which the returned prover borrows.
 	///
 	/// # Process
 	///
@@ -145,9 +145,10 @@ where
 	/// 5. Constructs the AND reduction sumcheck prover with the folded multilinears
 	pub fn fold<'alloc, PChallenge: PackedField<Scalar = F>, A: Allocator>(
 		self,
-		alloc: &'alloc A,
+		compute: &'alloc FastCompute<PChallenge, A>,
 		challenge: F,
 	) -> impl MleCheckProver<F> + 'alloc {
+		let alloc = compute.alloc_ref();
 		let claim = self.univariate_claim(challenge);
 		let round_message_domain = &self.univariate_round_message_domain;
 		let univariate_domain = round_message_domain.reduce_dim(round_message_domain.dim() - 1);
@@ -183,7 +184,7 @@ mod test {
 	use std::{iter, iter::repeat_with};
 
 	use binius_alloc::GlobalAllocator;
-	use binius_compute_fast::BitAxisFolder;
+	use binius_compute_fast::{BitAxisFolder, FastCompute};
 	use binius_core::word::Word;
 	use binius_field::{Rijndael8b, arch::OptimalPackedB128};
 	use binius_math::{
@@ -223,11 +224,12 @@ mod test {
 		let prover_message_domain = BinarySubspace::<Rijndael8b>::with_dim(SKIPPED_VARS + 1);
 		let verifier_message_domain = prover_message_domain.isomorphic();
 
+		let compute = FastCompute::<OptimalPackedB128>::new();
 		let prove_output = prove::<_, B128, OptimalPackedB128, _, _>(
 			[first_mlv.clone(), second_mlv.clone()],
 			&[],
 			&mut prover_challenger,
-			&GlobalAllocator,
+			&compute,
 		);
 
 		let mut verifier_challenger = prover_challenger.into_verifier();

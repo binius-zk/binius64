@@ -4,6 +4,7 @@
 use std::{marker::PhantomData, ops::Deref};
 
 use binius_alloc::{Allocator, BufferPool, VecLike};
+use binius_compute_fast::FastCompute;
 use binius_core::{
 	constraint_system::{ConstraintSystem, InoutSegment, ValueTable},
 	word::Word,
@@ -103,7 +104,7 @@ impl ChipIOPProver {
 		&self,
 		table: &ValueTable<Data>,
 		channel: &mut Channel,
-		alloc: &A,
+		compute: &FastCompute<P, A>,
 	) where
 		P: PackedField<Scalar = B128>,
 		Channel: IOPProverChannel<P, A>,
@@ -111,6 +112,7 @@ impl ChipIOPProver {
 		Data: Deref<Target = [Word]>,
 	{
 		let cs = &self.cs;
+		let alloc = compute.alloc_ref();
 
 		// Pack the 2-D table into one multilinear and commit it as the trace oracle.
 		let trace_packed = {
@@ -151,7 +153,7 @@ impl ChipIOPProver {
 			};
 			// The columns are built together from one constraint slice, so they are equal-length —
 			// the only shape IntMul requires. It rounds the constraint axis up itself.
-			let output = intmul::prove::<_, _, P, _>(columns.as_slices(), channel, alloc)
+			let output = intmul::prove::<_, _, P, _>(columns.as_slices(), channel, compute)
 				.expect("the operand columns are equal-length");
 			(columns, output)
 		});
@@ -173,7 +175,7 @@ impl ChipIOPProver {
 				let _scope = tracing::debug_span!("Assemble BinMul witness").entered();
 				OperandColumns::build(table, &cs.constants, &cs.bmul_constraints, alloc)
 			};
-			let output = binmul::prove::<_, B128, P, _>(columns.as_slices(), channel, alloc);
+			let output = binmul::prove::<_, B128, P, _>(columns.as_slices(), channel, compute);
 			(columns, output)
 		});
 
@@ -203,7 +205,7 @@ impl ChipIOPProver {
 				let _scope = tracing::debug_span!("Assemble BitAnd witness").entered();
 				OperandColumns::build(table, &cs.constants, &cs.and_constraints, alloc)
 			};
-			bitand::prove::<_, B128, P, _, _>(columns.as_slices(), &operands, channel, alloc)
+			bitand::prove::<_, B128, P, _, _>(columns.as_slices(), &operands, channel, compute)
 		};
 
 		// Every operation is claimed at a prefix of the sumcheck's point `r_rho || r_x_star`, so
@@ -239,7 +241,7 @@ impl ChipIOPProver {
 				claims,
 				&shift_domain,
 				channel,
-				alloc,
+				compute,
 			)
 		};
 
@@ -254,7 +256,7 @@ impl ChipIOPProver {
 
 		// Prove the public segment's evaluation claim, which the verifier's public-input check
 		// consumes.
-		ring_switch::prove_public_eval::<_, P, _>(alloc, &public_words, r_j, r_y, channel);
+		ring_switch::prove_public_eval::<_, P, _>(compute, &public_words, r_j, r_y, channel);
 
 		// The wiring evaluation the verifier closes the shift check with, sent where it reads it:
 		// after the public segment's claim.
@@ -271,7 +273,7 @@ impl ChipIOPProver {
 			// Its instance coordinates fold the trace at `r_rho`.
 			let trace_point = [r_j, r_rho.as_slice(), r_y].concat();
 			ring_switch::prove(
-				alloc,
+				compute,
 				trace_packed.as_view(),
 				commit_layout(table).n_witness_elems,
 				&trace_point,
@@ -362,12 +364,15 @@ where
 	{
 		// Working buffers for this proof are drawn from the prover's pool, recycling blocks freed
 		// by earlier proofs. The channel commits its Merkle trees out of the same pool.
-		let alloc = &self.pool;
+		let compute = FastCompute::<P, _>::with_allocator(&self.pool);
 		let mut channel = self
 			.basefold_compiler
-			.create_channel_without_zk_from_transcript::<H, Challenger_, _, _>(transcript, alloc);
+			.create_channel_without_zk_from_transcript::<H, Challenger_, _, _>(
+				transcript,
+				compute.alloc(),
+			);
 		self.iop_prover
-			.prove_chip::<P, _, _, _>(table, &mut channel, &alloc);
+			.prove_chip::<P, _, _, _>(table, &mut channel, &compute);
 
 		let _scope = tracing::debug_span!("PCS opening").entered();
 		channel.finish();

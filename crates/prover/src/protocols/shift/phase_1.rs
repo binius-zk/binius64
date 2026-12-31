@@ -4,6 +4,7 @@
 use std::{iter, ops::Deref};
 
 use binius_alloc::Allocator;
+use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{BinaryField, Field, PackedField, WideMul};
 use binius_ip::sumcheck::RoundCoeffs;
@@ -40,7 +41,7 @@ use super::{
 /// - `prepared`: the prepared claim of each operation, indexed by the operation a key names.
 /// - `oblong_weights`: the weights of the reduction's first factor, one per bit position.
 /// - `channel`: the prover channel the interactive rounds run over.
-/// - `alloc`: the allocator the intermediate buffers are drawn from.
+/// - `compute`: the compute backend the intermediate buffers are drawn from.
 ///
 /// # Returns
 ///
@@ -53,7 +54,7 @@ pub(crate) fn prove_phase_1<F, P, Channel, A>(
 	prepared: &PreparedOperandClaims<F>,
 	oblong_weights: &[F],
 	channel: &mut Channel,
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 ) -> Phase1Output<F>
 where
 	F: BinaryField,
@@ -75,7 +76,7 @@ where
 		(&hidden, &key_collection.hidden.dense_shift_enc),
 	]);
 
-	g.run_phase_1_sumcheck(oblong_weights, prepared.batched_eval, channel, alloc)
+	g.run_phase_1_sumcheck(oblong_weights, prepared.batched_eval, channel, compute)
 }
 
 /// The number of variables the shift-and-bit phases of the reduction span: the bit position
@@ -361,7 +362,7 @@ impl<P: PackedField> SparseShiftRows<P> {
 		oblong_weights: &[F],
 		sum: F,
 		channel: &mut Channel,
-		alloc: &A,
+		compute: &FastCompute<P, A>,
 	) -> Phase1Output<F>
 	where
 		F: BinaryField,
@@ -370,6 +371,7 @@ impl<P: PackedField> SparseShiftRows<P> {
 		A: Allocator,
 	{
 		assert_eq!(self.log_rows(), LOG_SHIFT_ROWS, "the row list spans both shift slots");
+		let alloc = compute.alloc_ref();
 
 		// Phase 1a: bind the outer shift slot, one round at a time.
 		//
