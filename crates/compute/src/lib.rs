@@ -198,45 +198,185 @@ pub enum Column<V, S> {
 /// The future type every backend in this crate uses: a boxed closure run by `exec`.
 pub type Lazy<'a, T> = Box<dyn FnOnce() -> T + Send + 'a>;
 
-/// A compute backend. Ops build futures; nothing runs until [`Compute::exec`].
+/// A lazy compute backend for Binius64 prover operations over a binary field $F$.
 ///
-/// The trait is generic over the field (not an associated type) so a backend can implement it for
-/// several fields, e.g. a SIMD backend per packed type.
+/// `Compute` decouples prover control flow (sumcheck rounds, MLE-check interpolation,
+/// Fiat-Shamir transcripts) from buffer storage and kernel execution. Implementations may keep
+/// data in plain host vectors ([`ReferenceCompute`]), packed SIMD buffers (`FastCompute` in
+/// `binius-compute-fast`), or a separate device memory space such as a GPU.
 ///
-/// Columns are owned by the host and borrowed by futures: read-only ops take a `FieldSlice<'a>`,
-/// consuming single-column ops take `Column<FieldVec, FieldSlice<'a>>`, and round ops take
-/// `&'a mut [Column<..>]`, so they can fold a lent column into a fresh buffer.
+/// The trait is parameterized by the scalar field `F` (rather than making `F` an associated type)
+/// so a single backend type can implement `Compute<F>` for multiple fields.
+///
+/// # Execution model
+///
+/// - **Eager uploads, lazy compute:** [`copy_field_from_host`](Self::copy_field_from_host) and
+///   [`copy_words_from_host`](Self::copy_words_from_host) transfer data eagerly. All compute ops
+///   and [`to_host`](Self::to_host) return a lazy [`Future`](Self::Future) that describes work
+///   without running it until [`exec`](Self::exec) is called.
+/// - **Combinators:** Compose independent futures with [`join`](Self::join) /
+///   [`join_all`](Self::join_all) and dependent futures with [`then`](Self::then).
+/// - **Borrow-checked lifetimes:** Futures borrow input slices ([`FieldSlice`](Self::FieldSlice),
+///   [`WordSlice`](Self::WordSlice)) or mutable column slices (`&'a mut [Column<..>]`), so Rust's
+///   borrow checker prevents host code from mutating or dropping a buffer while a future
+///   referencing it is still in flight.
+///
+/// # Multilinear indexing convention
+///
+/// A [`FieldVec`](Self::FieldVec) (or [`FieldSlice`](Self::FieldSlice)) of length $2^n$ ($n \ge
+/// 0$) stores the evaluations of an $n$-variate multilinear polynomial $f(X_0, \ldots, X_{n-1})$
+/// over the Boolean hypercube $\\{0, 1\\}^n$ in little-endian bit order: entry
+/// $i \in \\{0, \ldots, 2^n - 1\\}$ holds $f(i_0, \ldots, i_{n-1})$ where
+/// $i = \sum_{k=0}^{n-1} i_k 2^k$ and $i_k \in \\{0, 1\\}$. Thus $X_0$ varies fastest, and the
+/// highest variable $X_{n-1}$ selects between the lower half ($i < 2^{n-1}$) and upper half
+/// ($i \ge 2^{n-1}$) of the buffer.
+///
+/// Because $F$ is a binary field ($\mathrm{char}(F) = 2$), subtraction equals addition
+/// ($a - b = a + b$), and the equality-indicator polynomial over $\\{0, 1\\}^n$ is
+///
+/// $$
+/// \widetilde{\mathrm{eq}}(x_0, \ldots, x_{n-1}; y_0, \ldots, y_{n-1})
+///   = \prod_{k=0}^{n-1} \bigl((1 - x_k)(1 - y_k) + x_k y_k\bigr).
+/// $$
 pub trait Compute<F: BinaryField>: Sync {
-	/// An owned buffer of `2^log_len` field elements.
+	/// Owned backend-resident buffer of $2^n$ field elements ($n \ge 0$), representing an
+	/// $n$-variate multilinear polynomial over $\\{0, 1\\}^n$ in little-endian vertex order.
 	type FieldVec: Send;
-	/// A borrowed view of a field buffer.
+	/// Lightweight, copyable read-only borrow of a [`FieldVec`](Self::FieldVec) valid for `'a`.
 	type FieldSlice<'a>: Copy + Send + 'a;
-	/// An owned buffer of words.
+	/// Owned backend-resident buffer of 64-bit [`Word`]s.
 	type WordVec: Send;
-	/// A borrowed view of a word buffer.
+	/// Lightweight, copyable read-only borrow of a [`WordVec`](Self::WordVec) valid for `'a`.
 	type WordSlice<'a>: Copy + Send + 'a;
-	/// A description of work yielding `T`. Runs only in [`Compute::exec`].
+	/// Lazy description of backend work yielding `T` when driven to completion by
+	/// [`exec`](Self::exec). May borrow backend buffers or host slices for lifetime `'a`.
 	type Future<'a, T: Send + 'a>: Send + 'a;
 
-	/// Uploads `values`, whose length is a power of two. Eager: uploads are not pipelined.
+	/// Eagerly uploads a host slice of field elements into a new backend-owned buffer.
+	///
+	/// Uploads are not pipelined; the returned [`FieldVec`](Self::FieldVec) is immediately ready
+	/// for use in subsequent operations.
+	///
+	/// # Arguments
+	///
+	/// * `values` - Host slice of $2^n$ evaluations in little-endian hypercube order.
+	///
+	/// # Returns
+	///
+	/// An owned [`FieldVec`](Self::FieldVec) containing a copy of `values`.
+	///
+	/// # Preconditions
+	///
+	/// * `values.len()` must be a power of two (in particular, non-empty).
 	fn copy_field_from_host(&self, values: &[F]) -> Self::FieldVec;
-	/// Uploads `words`. Eager.
+
+	/// Eagerly uploads a host slice of 64-bit words into a new backend-owned buffer.
+	///
+	/// Unlike [`copy_field_from_host`](Self::copy_field_from_host), `words.len()` does not need to
+	/// be a power of two.
+	///
+	/// # Arguments
+	///
+	/// * `words` - Host slice of 64-bit words.
+	///
+	/// # Returns
+	///
+	/// An owned [`WordVec`](Self::WordVec) containing a copy of `words`.
 	fn copy_words_from_host(&self, words: &[Word]) -> Self::WordVec;
-	/// Borrows a field buffer.
+
+	/// Borrows the entire contents of a field buffer as a read-only slice.
+	///
+	/// Zero-copy: does not allocate, synchronize, or enqueue backend work.
+	///
+	/// # Arguments
+	///
+	/// * `v` - Owned field buffer to borrow.
+	///
+	/// # Returns
+	///
+	/// A [`FieldSlice`](Self::FieldSlice) view over all elements of `v`.
 	fn as_slice<'a>(&self, v: &'a Self::FieldVec) -> Self::FieldSlice<'a>;
-	/// Borrows a word buffer.
+
+	/// Borrows the entire contents of a word buffer as a read-only slice.
+	///
+	/// Zero-copy: does not allocate, synchronize, or enqueue backend work.
+	///
+	/// # Arguments
+	///
+	/// * `v` - Owned word buffer to borrow.
+	///
+	/// # Returns
+	///
+	/// A [`WordSlice`](Self::WordSlice) view over all words in `v`.
 	fn as_word_slice<'a>(&self, v: &'a Self::WordVec) -> Self::WordSlice<'a>;
 
-	/// Downloads a column to the host. The only way host code can observe field data.
+	/// Downloads a column's elements from backend memory to the host.
+	///
+	/// This is the only operation that exposes the contents of a field buffer to host code.
+	/// Consumes `v` by value so a preceding fold (such as
+	/// [`fold_highest_var`](Self::fold_highest_var)) can chain directly into a download via
+	/// [`then`](Self::then) inside a single [`exec`](Self::exec).
+	///
+	/// # Arguments
+	///
+	/// * `v` - Owned or borrowed column of $2^n$ field elements.
+	///
+	/// # Returns
+	///
+	/// A future yielding a `Vec<F>` of length $2^n$ containing the column's elements in index
+	/// order.
 	fn to_host<'a>(
 		&self,
 		v: Column<Self::FieldVec, Self::FieldSlice<'a>>,
 	) -> Self::Future<'a, Vec<F>>
 	where
 		Self: 'a;
-	/// The equality-indicator tensor of `point` (`eq_ind_partial_eval`).
+
+	/// Computes the equality-indicator tensor expansion of `point` over $\\{0, 1\\}^n$.
+	///
+	/// For $r = (r_0, \ldots, r_{n-1}) \in F^n$ where $n$ is `point.len()`, produces the
+	/// $2^n$-element buffer $y$ whose $i$-th entry (with binary expansion
+	/// $i = \sum_{k=0}^{n-1} i_k 2^k$) is
+	///
+	/// $$
+	/// y_i
+	///   = \widetilde{\mathrm{eq}}(i_0, \ldots, i_{n-1}; r_0, \ldots, r_{n-1})
+	///   = \prod_{k=0}^{n-1} \bigl((1 - i_k)(1 - r_k) + i_k r_k\bigr),
+	/// $$
+	///
+	/// equivalently the Kronecker product
+	/// $(1 - r_0, r_0) \otimes \cdots \otimes (1 - r_{n-1}, r_{n-1})$. When `point` is empty
+	/// ($n = 0$), produces the length-1 buffer containing $1$.
+	///
+	/// # Arguments
+	///
+	/// * `point` - Coordinates $r = (r_0, \ldots, r_{n-1})$ of the expansion point.
+	///
+	/// # Returns
+	///
+	/// A future yielding an owned [`FieldVec`](Self::FieldVec) of length $2^n$.
 	fn tensor_expand<'a>(&self, point: &'a [F]) -> Self::Future<'a, Self::FieldVec>;
-	/// Sum of pointwise products.
+
+	/// Computes the inner product of two equal-length field slices.
+	///
+	/// Given slices $a, b$ of length $2^n$, computes
+	///
+	/// $$
+	/// \langle a, b \rangle = \sum_{i=0}^{2^n - 1} a_i \cdot b_i.
+	/// $$
+	///
+	/// # Arguments
+	///
+	/// * `a` - First slice of $2^n$ field elements.
+	/// * `b` - Second slice of $2^n$ field elements.
+	///
+	/// # Returns
+	///
+	/// A future yielding the scalar sum $\langle a, b \rangle \in F$.
+	///
+	/// # Preconditions
+	///
+	/// * `a` and `b` must have the same length.
 	fn inner_product<'a>(
 		&self,
 		a: Self::FieldSlice<'a>,
@@ -244,17 +384,66 @@ pub trait Compute<F: BinaryField>: Sync {
 	) -> Self::Future<'a, F>
 	where
 		Self: 'a;
-	/// Evaluates the multilinear `mle` at `point`.
+
+	/// Evaluates the $n$-variate multilinear polynomial `mle` at `point`.
 	///
-	/// A required op rather than `tensor_expand` + `inner_product` via `then`: `inner_product`
-	/// takes slices, and the tensor is owned by the `then` closure, so no slice of it outlives the
-	/// closure.
+	/// Given hypercube evaluations $f(x) = v_i$ (where $v$ is `mle` and
+	/// $x = (i_0, \ldots, i_{n-1}) \in \\{0, 1\\}^n$ satisfies $i = \sum_{k=0}^{n-1} i_k 2^k$) and
+	/// coordinates $r = (r_0, \ldots, r_{n-1})$, computes
+	///
+	/// $$
+	/// \widetilde{f}(r_0, \ldots, r_{n-1})
+	///   = \sum_{x \in \\{0, 1\\}^n} f(x) \cdot \widetilde{\mathrm{eq}}(x; r).
+	/// $$
+	///
+	/// This is a required operation rather than a composition of
+	/// [`tensor_expand`](Self::tensor_expand) and [`inner_product`](Self::inner_product) via
+	/// [`then`](Self::then) because [`inner_product`](Self::inner_product) borrows slices, and a
+	/// tensor allocated inside a `then` closure cannot be borrowed beyond that closure; it also
+	/// allows backends to evaluate using $O(\sqrt{2^n})$ auxiliary memory.
+	///
+	/// # Arguments
+	///
+	/// * `mle` - Evaluations of $f$ over $\\{0, 1\\}^n$ ($2^n$ elements in little-endian vertex
+	///   order).
+	/// * `point` - Evaluation point $r = (r_0, \ldots, r_{n-1})$.
+	///
+	/// # Returns
+	///
+	/// A future yielding $\widetilde{f}(r) \in F$.
+	///
+	/// # Preconditions
+	///
+	/// * `mle` must have length $2^n$, where $n$ is `point.len()`.
 	fn evaluate_multilinear<'a>(
 		&self,
 		mle: Self::FieldSlice<'a>,
 		point: &'a [F],
 	) -> Self::Future<'a, F>;
-	/// `out[i] = sum_b bit_b(words[i]) * weights[b]`, zero-padded to a power of two.
+
+	/// Contracts the bit axis of a word slice by linearly combining each word's bits with
+	/// `weights`.
+	///
+	/// Let $m$ be `words.len()` and $u_b$ be `weights[b]`. For each word index
+	/// $i \in \\{0, \ldots, m - 1\\}$, computes
+	///
+	/// $$
+	/// y_i = \sum_{b=0}^{63} \mathrm{bit}_b(w_i) \cdot u_b,
+	/// $$
+	///
+	/// where $w_i$ is `words[i]` and $\mathrm{bit}_b(w) \in \\{0, 1\\}$ is its $b$-th
+	/// least-significant bit (`Word::extract_bit(b)`). The output buffer $y$ is zero-padded to
+	/// length $N$ (`m.next_power_of_two()`), so $y_i = 0$ for all $m \le i < N$.
+	///
+	/// # Arguments
+	///
+	/// * `words` - Read-only slice of $m$ 64-bit words.
+	/// * `weights` - Per-bit field weights, one for each of the `Word::BITS` (64) bit positions.
+	///
+	/// # Returns
+	///
+	/// A future yielding an owned [`FieldVec`](Self::FieldVec) of length
+	/// `words.len().next_power_of_two()`.
 	fn fold_words<'a>(
 		&self,
 		words: Self::WordSlice<'a>,
@@ -262,7 +451,32 @@ pub trait Compute<F: BinaryField>: Sync {
 	) -> Self::Future<'a, Self::FieldVec>
 	where
 		Self: 'a;
-	/// Binds the highest variable of `col` to `r`, returning the half-size owned buffer.
+
+	/// Binds the highest variable $X_{n-1}$ of an $n$-variate multilinear column to `r`.
+	///
+	/// Given an $n$-variate multilinear $f$ of length $2^n$ ($n \ge 1$), computes the
+	/// $(n - 1)$-variate multilinear $g(X_0, \ldots, X_{n-2}) = f(X_0, \ldots, X_{n-2}, r)$, whose
+	/// evaluations for $0 \le i < 2^{n-1}$ are
+	///
+	/// $$
+	/// g_i = f_i + r \cdot (f_{i + 2^{n-1}} - f_i) = (1 - r) \cdot f_i + r \cdot f_{i + 2^{n-1}}.
+	/// $$
+	///
+	/// Consumes `col` by value: a [`Column::Owned`] buffer may be folded in place and truncated,
+	/// while a [`Column::Borrowed`] slice is folded into a freshly allocated owned buffer.
+	///
+	/// # Arguments
+	///
+	/// * `col` - Owned or borrowed column of length $2^n$.
+	/// * `r` - Challenge scalar assigned to the highest variable $X_{n-1}$.
+	///
+	/// # Returns
+	///
+	/// A future yielding an owned [`FieldVec`](Self::FieldVec) of length $2^{n-1}$.
+	///
+	/// # Preconditions
+	///
+	/// * `col` must have at least one variable ($n \ge 1$, i.e., length at least 2).
 	fn fold_highest_var<'a>(
 		&self,
 		col: Column<Self::FieldVec, Self::FieldSlice<'a>>,
@@ -270,16 +484,94 @@ pub trait Compute<F: BinaryField>: Sync {
 	) -> Self::Future<'a, Self::FieldVec>
 	where
 		Self: 'a;
-	/// One sumcheck round in one op: folds the columns by `r` (if `Some`), then, for every
-	/// `i < 2^(n-1)`, evaluates each bound composition on the pair `(col[i], col[i + 2^(n-1)])`
-	/// at `X = 1` (and `X = infinity` for degree-2 compositions) and sums the outputs. Returns one
-	/// `Vec<F>` of `comp.degree()` evaluations per composition in order. A [`Column::Borrowed`] is
-	/// read in place and replaced by its folded copy.
+
+	/// Executes one sumcheck or MLE-check round in a single backend operation.
 	///
-	/// All columns must have the same `log_len` (else this panics); `n` is that length after the
-	/// fold. With `eq_point = Some(p)` (`p.len() == n - 1`) each pair's outputs are weighted by
-	/// `eq(p, i)`, where bit `k` of `i` pairs with `p[k]`. How eq is realized is up to the backend:
-	/// SIMD never materializes the full tensor.
+	/// Optionally folds every column in `cols` on its highest variable by `r`, then evaluates all
+	/// `compositions` over paired lower/upper halves of the resulting $n$-variable columns
+	/// (optionally weighted by an equality-indicator tensor) and sums their sampled univariate
+	/// evaluations.
+	///
+	/// # Mathematical specification
+	///
+	/// Let $L$ be the common log-length of the input columns, and let $n = L$ if `r` is `None` or
+	/// $n = L - 1$ if `r` is `Some` (with $n \ge 1$).
+	///
+	/// **Optional fold:** If `r` is `Some(r)`, each column $c$ is folded on its highest variable
+	/// to length $2^n$:
+	///
+	/// $$
+	/// f_c(X_0, \ldots, X_{n-1}) = f_c^{\text{prev}}(X_0, \ldots, X_{n-1}, r).
+	/// $$
+	///
+	/// Any [`Column::Borrowed`] entry in `cols` is read in place and replaced with the newly
+	/// allocated [`Column::Owned`] folded buffer; [`Column::Owned`] entries are folded in place
+	/// and truncated.
+	///
+	/// **Line construction:** For each pair index $i \in \\{0, \ldots, 2^{n-1} - 1\\}$ (with
+	/// binary digits $(i_0, \ldots, i_{n-2})$) and each column $c$, let $a = f_{c, i}$ and
+	/// $b = f_{c, i + 2^{n-1}}$. The pair defines a univariate line in $X_{n-1}$:
+	///
+	/// $$
+	/// \ell_{c, i}(X) = (1 - X) \cdot a + X \cdot b,
+	/// $$
+	///
+	/// with $\ell_{c, i}(1) = b$ and leading coefficient (evaluation at $\infty$)
+	/// $\ell_{c, i}(\infty) = a + b$ (in characteristic 2).
+	///
+	/// **Optional equality weighting:** When `eq_point` is `Some(p)`, each pair $i$ receives the
+	/// equality weight $w_i = \widetilde{\mathrm{eq}}(i_0, \ldots, i_{n-2}; p_0, \ldots,
+	/// p_{n-2})$; when `eq_point` is `None`, $w_i = 1$.
+	///
+	/// **Map-reduce:** For each bound composition $(C, (c_0, \ldots, c_{k-1}))$ of degree
+	/// $d \in \\{1, 2\\}$, define the round univariate polynomial
+	///
+	/// $$
+	/// R(X) = \sum_{i=0}^{2^{n-1} - 1} w_i \cdot C\bigl(\ell_{c_0, i}(X), \ldots, \ell_{c_{k-1},
+	/// i}(X)\bigr). $$
+	///
+	/// The returned inner vector for that composition has length $d$:
+	///
+	/// - Degree 1 ([`Composition::Identity`]): $[R(1)]$, where $R(1) = \sum_{i=0}^{2^{n-1} - 1} w_i
+	///   \cdot \ell_{c_0, i}(1)$.
+	/// - Degree 2 ([`Composition::BivariateProduct`], [`Composition::MulConstraint`],
+	///   [`Composition::FracAddNumerator`]): $[R(1), R(\infty)]$, where
+	///
+	/// $$
+	/// R(1) = \sum_{i=0}^{2^{n-1} - 1} w_i \cdot C\bigl(\ell_{c_0, i}(1), \ldots, \ell_{c_{k-1},
+	/// i}(1)\bigr), $$
+	///
+	/// $$
+	/// R(\infty) = \sum_{i=0}^{2^{n-1} - 1} w_i \cdot C_\infty\bigl(\ell_{c_0, i}(\infty), \ldots,
+	/// \ell_{c_{k-1}, i}(\infty)\bigr), $$
+	///
+	/// and $C_\infty$ is the homogeneous degree-2 part ([`Composition::eval_infinity`]).
+	///
+	/// How `eq_point` weighting and fold fusion are realized is up to the backend (for example,
+	/// `FastCompute` uses chunked split-eq reduction without materializing the full $2^{n-1}$
+	/// tensor and fuses the fold into the map pass above packing width).
+	///
+	/// # Arguments
+	///
+	/// * `cols` - Non-empty slice of columns, all with the same log-length $L$. Mutated in place
+	///   when `r` is `Some`.
+	/// * `r` - Optional previous-round challenge used to fold the highest variable before reducing.
+	/// * `eq_point` - Optional $(n - 1)$-coordinate point $p$ for equality-indicator weighting.
+	/// * `compositions` - Bound compositions to evaluate in one shared pass over `cols`.
+	///
+	/// # Returns
+	///
+	/// A future yielding a `Vec<Vec<F>>` of length `compositions.len()`, where entry `j` has
+	/// length `compositions[j].composition.degree()` containing $[R(1)]$ (degree 1) or
+	/// $[R(1), R(\infty)]$ (degree 2) for `compositions[j]`.
+	///
+	/// # Preconditions
+	///
+	/// * `cols` must be non-empty, and all columns in `cols` must have the same log-length $L$.
+	/// * $L \ge 1$ when `r` is `None`, and $L \ge 2$ when `r` is `Some` (so $n \ge 1$).
+	/// * If `eq_point` is `Some(p)`, then `p.len() == n - 1`.
+	/// * For each `bound` in `compositions`, `bound.cols.len() == bound.composition.n_in()` and
+	///   every column index in `bound.cols` must be `< cols.len()`.
 	fn fold_pair_map_reduce<'a, 's: 'a>(
 		&self,
 		cols: &'a mut [Column<Self::FieldVec, Self::FieldSlice<'s>>],
@@ -290,31 +582,82 @@ pub trait Compute<F: BinaryField>: Sync {
 	where
 		Self: 'a;
 
-	/// Runs both futures; a device may overlap them.
+	/// Composes two independent futures into one yielding `(A, B)`.
+	///
+	/// A backend may execute `a` and `b` concurrently (for example, on parallel CPU threads or
+	/// independent device streams); no execution order between `a` and `b` is guaranteed.
+	///
+	/// # Arguments
+	///
+	/// * `a` - First independent future.
+	/// * `b` - Second independent future.
+	///
+	/// # Returns
+	///
+	/// A future yielding `(a_out, b_out)`.
 	fn join<'a, A: Send + 'a, B: Send + 'a>(
 		&self,
 		a: Self::Future<'a, A>,
 		b: Self::Future<'a, B>,
 	) -> Self::Future<'a, (A, B)>;
-	/// Runs all futures; a device may overlap them.
+
+	/// Composes a vector of independent futures into one yielding their outputs in order.
+	///
+	/// A backend may execute the futures concurrently while preserving input order in the returned
+	/// `Vec<T>`.
+	///
+	/// # Arguments
+	///
+	/// * `futures` - Independent futures to execute.
+	///
+	/// # Returns
+	///
+	/// A future yielding a `Vec<T>` of the same length as `futures`, where entry `i` is the output
+	/// of `futures[i]`.
 	fn join_all<'a, T: Send + 'a>(
 		&self,
 		futures: Vec<Self::Future<'a, T>>,
 	) -> Self::Future<'a, Vec<T>>;
-	/// Monadic bind: runs `f` on the result of `a` and continues with the future it returns.
+
+	/// Sequentially chains dependent work (monadic bind): runs `a`, passes its output to `f`, and
+	/// continues with the future returned by `f`.
 	///
-	/// Over handle-valued futures (`FieldVec`s) this is free on a device: the backend enqueues `a`,
-	/// calls `f` with the handles, and keeps enqueuing, so the chain is one submission. A bind
-	/// whose closure consumes a device-computed scalar (e.g. the `F` of `inner_product`) forces a
-	/// hidden device-to-host sync inside `exec`.
+	/// Over handle-valued futures (such as [`FieldVec`](Self::FieldVec)), this requires no host
+	/// synchronization on a device backend: the backend enqueues `a`, calls `f` with the resulting
+	/// handles, and continues enqueuing in one submission. If `f` consumes a device-computed host
+	/// scalar (such as the `F` returned by [`inner_product`](Self::inner_product)), entering `f`
+	/// forces an internal device-to-host sync inside [`exec`](Self::exec).
 	///
-	/// `f` is opaque until its input exists: the backend can enqueue back-to-back but cannot fuse
-	/// across it. Fusion needs an explicit op, such as `fold_pair_map_reduce`.
+	/// Because `f` is opaque until `a`'s output exists, a backend can enqueue work back-to-back
+	/// across `then` but cannot fuse kernels across it. Kernel fusion requires a dedicated fused
+	/// op such as [`fold_pair_map_reduce`](Self::fold_pair_map_reduce).
+	///
+	/// # Arguments
+	///
+	/// * `a` - Producer future whose output feeds `f`.
+	/// * `f` - Continuation constructing the dependent future from `a`'s output.
+	///
+	/// # Returns
+	///
+	/// A future yielding the output of the future returned by `f`.
 	fn then<'a, A: Send + 'a, B: Send + 'a>(
 		&self,
 		a: Self::Future<'a, A>,
 		f: impl FnOnce(A) -> Self::Future<'a, B> + Send + 'a,
 	) -> Self::Future<'a, B>;
-	/// Runs the pipeline and returns its result: the synchronization point.
+
+	/// Drives a composed future pipeline to completion and returns its result.
+	///
+	/// This is the explicit host-backend synchronization boundary: no work described by `f` is
+	/// guaranteed to start before `exec` is called, and all mutations to borrowed columns
+	/// (`&mut [Column<..>]`) are visible once `exec` returns.
+	///
+	/// # Arguments
+	///
+	/// * `f` - Composed future to execute.
+	///
+	/// # Returns
+	///
+	/// The final value `T` produced by `f`.
 	fn exec<'a, T: Send + 'a>(&self, f: Self::Future<'a, T>) -> T;
 }
