@@ -9,11 +9,11 @@
 //!
 //! # Key types
 //!
-//! - [`FastCompute`]: multi-threaded packed-field backend over `FieldBuffer<P>` and Rayon.
+//! - [`FastCompute`]: multi-threaded packed-field backend over [`FieldBuffer`] and Rayon.
 //!
 //! # Related crates
 //!
-//! - `binius-compute`: the `Compute` trait, `ReferenceCompute`, and prover drivers.
+//! - `binius-compute`: the [`Compute`] trait, `ReferenceCompute`, and prover drivers.
 //! - `binius-math`: packed field buffers and multilinear operations.
 
 #![warn(rustdoc::missing_crate_level_docs)]
@@ -41,6 +41,20 @@ use binius_prover::fold_word::BitAxisFolder;
 use rayon::prelude::*;
 
 /// Multi-threaded packed-field SIMD backend using Rayon for parallelism.
+///
+/// # Implementation notes
+///
+/// - **Packed buffers:** `FieldVec` is [`FieldBuffer`] and `FieldSlice<'a>` is [`FieldSlice`].
+/// - **Parallel combinators:** [`Compute::join`] delegates to `rayon::join` and
+///   [`Compute::join_all`] runs futures with Rayon parallel iterators.
+/// - **Fused eq-weighted rounds:** For [`Compute::fold_pair_map_reduce`] with both `r` and
+///   `eq_point` above packing width (`P::LOG_WIDTH`), the previous round's fold is fused directly
+///   into each chunk read, only the low chunk equality-indicator coordinates are expanded, chunk
+///   sums are combined across a Rayon bisection tree, and products are accumulated with [`WideMul`]
+///   reduced once per chunk.
+/// - **Monomorphized composition loops:** Each chunk dispatches once per [`Composition`] variant
+///   into monomorphized inner loops.
+/// - **Word folding:** [`Compute::fold_words`] delegates to [`BitAxisFolder`].
 pub struct FastCompute<P>(PhantomData<fn() -> P>);
 
 impl<P> FastCompute<P> {

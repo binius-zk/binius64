@@ -2,30 +2,68 @@
 
 //! Lazy compute backend abstraction for Binius64 provers.
 //!
-//! Compute kernels return a lazy [`Compute::Future`] describing the work rather than executing it
-//! eagerly. Callers compose independent operations with [`Compute::join`] /
-//! [`Compute::join_all`] and dependent operations with [`Compute::then`], then execute the
-//! pipeline at an explicit [`Compute::exec`] synchronization point.
+//! This crate defines the [`Compute`] trait so prover control flow (sumcheck rounds, MLE-check
+//! interpolation, Fiat-Shamir transcripts) can be written once over scalar field elements `F`,
+//! while delegating buffer storage and heavy multilinear kernels to a backend that may own a
+//! separate memory space (such as GPU device memory).
 //!
-//! # When to use this crate
+//! # Execution model
 //!
-//! Use this crate to write prover control flow (sumcheck, MLE-check, Fiat-Shamir) once, generic
-//! over a backend that may keep its buffers in a separate memory space (such as GPU device
-//! memory).
+//! Operations on [`Compute`] return a lazy [`Compute::Future`] rather than executing eagerly.
+//! Callers compose pipelines with three combinators and synchronize explicitly:
 //!
-//! # Key types
+//! - [`Compute::join`] / [`Compute::join_all`] compose independent futures that a backend may
+//!   execute in parallel.
+//! - [`Compute::then`] chains dependent work. Over buffer handles (`FieldVec`), a device backend
+//!   can enqueue the continuation without synchronizing with the host; over a device-computed
+//!   scalar (`F`), entering the host closure requires a device-to-host sync.
+//! - [`Compute::exec`] runs the composed future and returns its result.
 //!
-//! - [`Compute`]: the backend trait.
-//! - [`Column`]: an owned or borrowed device-resident field buffer.
-//! - [`Composition`] / [`BoundComposition`]: the closed set of sumcheck compositions and their
-//!   column index mappings.
-//! - [`ReferenceCompute`]: single-threaded scalar reference backend (and shared helpers in
-//!   [`mod@reference`]).
-//! - [`sumcheck::prove`], [`mlecheck::ComputeMleCheckProver`]: backend-generic prover drivers.
+//! Because futures borrow their input slices (`FieldSlice<'a>`, `WordSlice<'a>`) or column slices
+//! (`&'a mut [Column<..>]`), Rust's borrow checker prevents host code from mutating or dropping a
+//! buffer while a future referencing it is still in flight.
+//!
+//! # Memory model
+//!
+//! Prover code never observes packed SIMD types (`PackedField`) or raw pointers into backend
+//! memory. Each backend defines opaque owned and borrowed buffer types:
+//!
+//! - `FieldVec` / `FieldSlice<'a>`: power-of-two length buffers of field elements `F`.
+//! - `WordVec` / `WordSlice<'a>`: buffers of 64-bit `Word`s.
+//! - [`Column`]: either [`Column::Owned`] (writable in place) or [`Column::Borrowed`] (read-only
+//!   view). A borrowed column is read in place during the first round and replaced with a fresh
+//!   half-size owned buffer on its first fold, avoiding an upfront copy.
+//!
+//! Uploads ([`Compute::copy_field_from_host`], [`Compute::copy_words_from_host`]) are eager.
+//! Downloads ([`Compute::to_host`]) and single-column folds ([`Compute::fold_highest_var`])
+//! consume a [`Column`] by value so a fold can pipe directly into a download inside one
+//! [`Compute::exec`].
+//!
+//! # Sumcheck and MLE-check rounds
+//!
+//! [`Compute::fold_pair_map_reduce`] optionally folds all columns by the previous round's
+//! challenge `r` and evaluates a slice of [`BoundComposition`]s over every pair
+//! `(col[i], col[i + 2^(n-1)])` in a shared map pass, optionally weighted by `eq(eq_point, i)`.
+//! Whether the fold is physically fused into the map pass is up to the backend.
+//!
+//! Compositions use a closed [`Composition`] enum paired with column indices in
+//! [`BoundComposition`], letting custom CPU and GPU backends dispatch directly to precompiled,
+//! monomorphized kernels without runtime expression tracing or trait objects. Each composition
+//! returns its sampled round evaluations (`[R(1)]` for degree 1, `[R(1), R(inf)]` for degree 2),
+//! which the host interpolates with [`binius_ip_prover::sumcheck::round_evals::RoundEvals`].
+//!
+//! # Backends and drivers
+//!
+//! - [`ReferenceCompute`]: single-threaded scalar backend over `Vec<F>` with no direct Rayon
+//!   dependency; other backend crates import its scalar helpers from [`mod@reference`].
+//! - [`sumcheck::prove`]: generic plain sumcheck driver.
+//! - [`mlecheck::ComputeMleCheckProver`]: implements `MleCheckProver<F>` over any [`Compute`]
+//!   backend, compatible with `binius-ip-prover` batching and decorators.
 //!
 //! # Related crates
 //!
-//! - `binius-compute-fast`: packed-field SIMD and Rayon CPU backend (`FastCompute`).
+//! - `binius-compute-fast`: packed-field SIMD and Rayon CPU backend (`FastCompute`) and operation
+//!   benchmarks.
 //! - `binius-math`: multilinear helpers and packed field buffers.
 //! - `binius-ip` / `binius-ip-prover`: interactive polynomial protocol verifiers and CPU provers.
 

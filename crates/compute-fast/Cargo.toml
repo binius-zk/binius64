@@ -54,9 +54,5 @@ name = "fold_pair_map_reduce"
 harness = false
 
 [[bench]]
-name = "host_transfers"
-harness = false
-
-[[bench]]
 name = "mlecheck"
 harness = false
