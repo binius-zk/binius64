@@ -170,7 +170,7 @@ where
 			basefold_channel,
 			&self.outer_iop_prover,
 			Arc::clone(&self.outer_layout),
-			compute.alloc_ref(),
+			&compute,
 			&mut rng,
 			{
 				let inner_iop_verifier = &self.inner_iop_verifier;

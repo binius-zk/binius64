@@ -38,6 +38,7 @@ use std::{
 };
 
 use binius_alloc::{Allocator, BufferPool, VecLike};
+use binius_compute_fast::FastCompute;
 use binius_field::{BinaryField, Field, PackedField};
 use binius_hash_prover::ParallelHashSuite;
 use binius_iop_prover::{basefold::compiler::BaseFoldProverCompiler, channel::IOPProverChannel};
@@ -136,7 +137,7 @@ impl<F: Field> IOPProver<F> {
 		witness: &Witness<F>,
 		rng: &mut impl CryptoRng,
 		channel: &mut Channel,
-		alloc: &A,
+		compute: &FastCompute<P, A>,
 	) -> (Channel::Oracle, FieldVec<P, A>)
 	where
 		F: BinaryField,
@@ -146,7 +147,7 @@ impl<F: Field> IOPProver<F> {
 	{
 		let cs = &self.constraint_system;
 		let precommit_packed = pack_and_blind_witness::<_, _, P>(
-			alloc,
+			compute.alloc_ref(),
 			cs.log_precommit() as usize,
 			witness.precommit(),
 			cs.n_precommit() as usize,
@@ -170,6 +171,7 @@ impl<F: Field> IOPProver<F> {
 	/// * `channel` - The IOP prover channel (public input must be observed on transcript before
 	///   creating the channel; the precommit oracle must already have been committed on it via
 	///   [`Self::commit_precommit`])
+	/// * `compute` - Compute backend for working buffers and sumcheck operations
 	pub fn prove<P, Channel, A>(
 		&self,
 		witness: &Witness<F>,
@@ -177,7 +179,7 @@ impl<F: Field> IOPProver<F> {
 		precommit_packed: FieldSlice<'_, P>,
 		mut rng: impl CryptoRng,
 		channel: &mut Channel,
-		alloc: &A,
+		compute: &FastCompute<P, A>,
 	) -> Result<(), Error>
 	where
 		F: BinaryField,
@@ -189,6 +191,7 @@ impl<F: Field> IOPProver<F> {
 			tracing::info_span!("Prove", operation = "prove", perfetto_category = "operation")
 				.entered();
 
+		let alloc = compute.alloc_ref();
 		let cs = &self.constraint_system;
 
 		// Check that the witness segments have the expected sizes
@@ -268,7 +271,7 @@ impl<F: Field> IOPProver<F> {
 			private_packed.as_view(),
 			mulcheck_mask,
 			&mut *channel,
-			alloc,
+			compute,
 		);
 
 		// λ is the batching challenge for the constraint operands
@@ -383,15 +386,19 @@ where
 		// Working buffers for this proof are drawn from the prover's pool, recycling blocks freed
 		// by earlier proofs. The channel gets the same pool, so the Merkle trees it commits draw
 		// their nodes from it too.
-		let alloc = &self.pool;
+		let compute = FastCompute::<P, _>::with_allocator(&self.pool);
 		// Create ZK channel (owns the RNG for mask generation), commit the precommit oracle,
 		// and delegate to the IOP prover.
 		let mut channel = self
 			.basefold_compiler
-			.create_channel_from_transcript::<H, Challenger_, _, _>(transcript, &mut rng, alloc);
+			.create_channel_from_transcript::<H, Challenger_, _, _>(
+				transcript,
+				&mut rng,
+				compute.alloc(),
+			);
 		let (precommit_oracle, precommit_packed) =
 			self.iop_prover
-				.commit_precommit::<P, _, _>(witness, &mut rng, &mut channel, &alloc);
+				.commit_precommit::<P, _, _>(witness, &mut rng, &mut channel, &compute);
 		// The IOP prover only queues the oracle relations; `finish` runs the single combined
 		// opening.
 		self.iop_prover.prove::<P, _, _>(
@@ -400,7 +407,7 @@ where
 			precommit_packed.as_view(),
 			rng,
 			&mut channel,
-			&alloc,
+			&compute,
 		)?;
 		channel.finish();
 		Ok(())
@@ -414,7 +421,7 @@ fn prove_mulcheck<F, P, Channel, A>(
 	private_packed: FieldSlice<'_, P>,
 	mask: libra::Mask<P, impl Deref<Target = [P]>>,
 	channel: &mut Channel,
-	alloc: &A,
+	compute: &FastCompute<P, A>,
 ) -> ([F; 3], F, Vec<F>)
 where
 	F: BinaryField,
@@ -422,6 +429,7 @@ where
 	Channel: IPProverChannel<F>,
 	A: Allocator,
 {
+	let alloc = compute.alloc_ref();
 	let mulcheck_witness = wiring::build_mulcheck_witness(
 		alloc,
 		mul_constraints,
