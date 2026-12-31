@@ -120,7 +120,7 @@ fn bench_intmul_prove(c: &mut Criterion) {
 					let channel = compiler
 						.create_channel_without_zk_from_transcript::<StdHashSuite, StdChallenger, _, _>(
 							ProverTranscript::default(),
-							compute.alloc(),
+							&compute,
 						);
 					(Some(witness.clone()), channel)
 				},
@@ -143,7 +143,7 @@ fn bench_intmul_prove(c: &mut Criterion) {
 					compiler
 						.create_channel_without_zk_from_transcript::<StdHashSuite, StdChallenger, _, _>(
 							ProverTranscript::default(),
-							compute.alloc(),
+							&compute,
 						)
 				},
 				|channel| {
@@ -298,7 +298,7 @@ fn bench_intmul_phases(c: &mut Criterion) {
 				compiler
 					.create_channel_without_zk_from_transcript::<StdHashSuite, StdChallenger, _, _>(
 						ProverTranscript::default(),
-						compute.alloc(),
+						&compute,
 					)
 			},
 			|channel| {

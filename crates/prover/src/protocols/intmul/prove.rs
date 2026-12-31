@@ -293,7 +293,7 @@ where
 		let logup_proof = logup_star::prove_transparent(
 			[logup_star::TableLookup { table, lookers }],
 			self.channel,
-			self.compute.alloc_ref(),
+			self.compute,
 		);
 		let [column_index_evals] = logup_proof.index_eval_claims.as_slice() else {
 			unreachable!("the reduction runs over the one power table")

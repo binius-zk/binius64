@@ -391,11 +391,7 @@ where
 		// and delegate to the IOP prover.
 		let mut channel = self
 			.basefold_compiler
-			.create_channel_from_transcript::<H, Challenger_, _, _>(
-				transcript,
-				&mut rng,
-				compute.alloc(),
-			);
+			.create_channel_from_transcript::<H, Challenger_, _, _>(transcript, &mut rng, &compute);
 		let (precommit_oracle, precommit_packed) =
 			self.iop_prover
 				.commit_precommit::<P, _, _>(witness, &mut rng, &mut channel, &compute);

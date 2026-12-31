@@ -368,8 +368,7 @@ where
 		let mut channel = self
 			.basefold_compiler
 			.create_channel_without_zk_from_transcript::<H, Challenger_, _, _>(
-				transcript,
-				compute.alloc(),
+				transcript, &compute,
 			);
 		self.iop_prover
 			.prove_chip::<P, _, _, _>(table, &mut channel, &compute);

@@ -43,6 +43,7 @@
 use std::iter;
 
 use binius_alloc::GlobalAllocator;
+use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{Ghash128b as B128, PackedGhash1x128b};
 use binius_frontend::{CircuitStat, MAX_ASSERTION_FAILURES, PopulateError, Wire};
@@ -242,7 +243,8 @@ fn prove(shape: &Shape, setup: &Setup, seed: u64) -> Opening {
 		log_w,
 		claim: eval_claim,
 	};
-	prove_sumcheck_basefold(vec![node], Some(gamma), fri_folder, &mut channel, &GlobalAllocator);
+	let compute = FastCompute::<P>::new();
+	prove_sumcheck_basefold(vec![node], Some(gamma), fri_folder, &mut channel, &compute);
 	// Hand the transcript back, releasing the channel's borrow of it.
 	channel.into_transcript();
 
