@@ -9,10 +9,13 @@
 //!
 //! # Key types
 //!
-//! - [`FastCompute`]: multi-threaded packed-field backend over [`FieldBuffer`] and Rayon.
+//! - [`FastCompute`]: multi-threaded packed-field backend over [`FieldVec`] and Rayon,
+//!   parameterized by an [`Allocator`] (defaulting to [`GlobalAllocator`], or
+//!   [`&BufferPool`](BufferPool) to recycle working buffers).
 //!
 //! # Related crates
 //!
+//! - `binius-alloc`: [`Allocator`], [`BufferPool`], and [`GlobalAllocator`].
 //! - `binius-compute`: the [`Compute`] trait, `ReferenceCompute`, and prover drivers.
 //! - `binius-math`: packed field buffers and multilinear operations.
 
@@ -23,28 +26,38 @@ mod tests;
 
 use std::{array, iter, marker::PhantomData};
 
-use binius_alloc::GlobalAllocator;
+#[cfg(doc)]
+use binius_alloc::BufferPool;
+use binius_alloc::{Allocator, GlobalAllocator, VecLike};
 use binius_compute::{BoundComposition, Column, Composition, Compute, Lazy, reference};
 use binius_core::word::Word;
-use binius_field::{BinaryField, Field, PackedField, WideMul};
+use binius_field::{BinaryField, PackedField, WideMul};
 use binius_math::{
-	FieldBuffer, FieldSlice,
+	FieldBuffer, FieldSlice, FieldVec,
 	inner_product::inner_product_par,
 	line::extrapolate_line,
 	multilinear::{
-		eq::eq_ind_partial_eval,
-		evaluate::evaluate,
+		eq::eq_ind_partial_eval_in,
+		evaluate::evaluate_in,
 		fold::{fold_highest_var, fold_highest_var_inplace},
 	},
 };
 use binius_prover::fold_word::BitAxisFolder;
 use rayon::prelude::*;
 
-/// Multi-threaded packed-field SIMD backend using Rayon for parallelism.
+/// Multi-threaded packed-field SIMD backend using Rayon for parallelism, parameterized by an
+/// [`Allocator`] `A` for all backend-owned buffers and scratch tensors.
+///
+/// The allocator is state rather than a per-call argument because [`Compute::FieldVec`] and
+/// [`Compute::WordVec`] name the owned buffer types (`FieldVec<P, A>` and `A::Vec<Word>`), and
+/// associated types cannot depend on a method's generic parameter.
 ///
 /// # Implementation notes
 ///
-/// - **Packed buffers:** `FieldVec` is [`FieldBuffer`] and `FieldSlice<'a>` is [`FieldSlice`].
+/// - **Packed buffers:** `FieldVec` is [`FieldVec<P, A>`](FieldVec), `FieldSlice<'a>` is
+///   [`FieldSlice<'a, P>`](FieldSlice), and `WordVec` is `A::Vec<Word>`. Pass
+///   [`&BufferPool`](BufferPool) via [`FastCompute::with_allocator`] to recycle working buffers
+///   instead of allocating on the global heap.
 /// - **Parallel combinators:** [`Compute::join`] delegates to `rayon::join` and
 ///   [`Compute::join_all`] runs futures with Rayon parallel iterators.
 /// - **Fused eq-weighted rounds:** For [`Compute::fold_pair_map_reduce`] with both `r` and
@@ -55,26 +68,46 @@ use rayon::prelude::*;
 /// - **Monomorphized composition loops:** Each chunk dispatches once per [`Composition`] variant
 ///   into monomorphized inner loops.
 /// - **Word folding:** [`Compute::fold_words`] delegates to [`BitAxisFolder`].
-pub struct FastCompute<P>(PhantomData<fn() -> P>);
+pub struct FastCompute<P, A: Allocator = GlobalAllocator> {
+	alloc: A,
+	_marker: PhantomData<fn() -> P>,
+}
 
-impl<P> FastCompute<P> {
-	/// Creates the backend.
-	pub fn new() -> Self {
-		Self(PhantomData)
+impl<P> FastCompute<P, GlobalAllocator> {
+	/// Creates the backend using the global heap allocator.
+	pub const fn new() -> Self {
+		Self::with_allocator(GlobalAllocator)
 	}
 }
 
-impl<P> Default for FastCompute<P> {
+impl<P, A: Allocator> FastCompute<P, A> {
+	/// Creates the backend whose buffers and scratch tensors are drawn from `alloc`.
+	///
+	/// Pass [`&BufferPool`](BufferPool) to recycle working buffers across the operations a prover
+	/// runs.
+	pub const fn with_allocator(alloc: A) -> Self {
+		Self {
+			alloc,
+			_marker: PhantomData,
+		}
+	}
+}
+
+impl<P> Default for FastCompute<P, GlobalAllocator> {
 	fn default() -> Self {
 		Self::new()
 	}
 }
 
 /// Binds the highest variable of `col`; a borrowed column becomes a fresh owned one.
-fn fold_col<P: PackedField>(col: &mut Column<FieldBuffer<P>, FieldSlice<'_, P>>, r: P::Scalar) {
+fn fold_col<P: PackedField, A: Allocator>(
+	alloc: &A,
+	col: &mut Column<FieldVec<P, A>, FieldSlice<'_, P>>,
+	r: P::Scalar,
+) {
 	match col {
 		Column::Owned(v) => fold_highest_var_inplace(v, r),
-		Column::Borrowed(s) => *col = Column::Owned(fold_highest_var(&GlobalAllocator, s, r)),
+		Column::Borrowed(s) => *col = Column::Owned(fold_highest_var(alloc, s, r)),
 	}
 }
 
@@ -274,7 +307,8 @@ fn chunk_map_unweighted<P: PackedField>(
 /// only the eq tensor over the low `chunk_vars` coordinates is built. Each chunk accumulates
 /// `wide_mul(comp_out, eq)` unreduced and reduces once; the remaining (suffix) coordinates are
 /// folded in while combining chunk results, `lo + z * (hi - lo)`.
-fn pair_map_reduce<P: PackedField<Scalar: BinaryField>>(
+fn pair_map_reduce<P: PackedField<Scalar: BinaryField>, A: Allocator>(
+	alloc: &A,
 	cols: &[FieldSlice<'_, P>],
 	eq_point: Option<&[P::Scalar]>,
 	compositions: &[BoundComposition],
@@ -320,13 +354,16 @@ fn pair_map_reduce<P: PackedField<Scalar: BinaryField>>(
 		},
 		|p| {
 			let chunk_vars = (log_n - 1).min(MAX_CHUNK_VARS.max(P::LOG_WIDTH));
-			let eq_chunk = eq_ind_partial_eval::<P>(&p[..chunk_vars]);
+			let eq_chunk = eq_ind_partial_eval_in::<A, P>(alloc, &p[..chunk_vars]);
+			// Bind a shared slice before entering the parallel closure because `A::Vec<P>` is not
+			// `Sync`.
+			let eq_slice = eq_chunk.as_ref();
 			let chunk_len = 1 << (chunk_vars - P::LOG_WIDTH);
 			let map = |k: usize| {
 				let range = k * chunk_len..(k + 1) * chunk_len;
 				let lo: Vec<&[P]> = los.iter().map(|c| &c[range.clone()]).collect();
 				let hi: Vec<&[P]> = his.iter().map(|c| &c[range.clone()]).collect();
-				chunk_map_eq(compositions, eq_chunk.as_ref(), &lo, &hi)
+				chunk_map_eq(compositions, eq_slice, &lo, &hi)
 			};
 			reduce_tree(0, log_n - 1 - chunk_vars, chunk_vars, p, &split_chunks, &map)
 		},
@@ -447,8 +484,9 @@ fn split_cols<P: PackedField>(
 /// `pair_map_reduce` of the columns folded by `r`, with the fold fused into the map's read, like
 /// `MleStore::map_reduce_with_fold`. Owned columns fold in place and truncate; borrowed ones fold
 /// into a fresh buffer and become owned. Needs `chunk_vars >= P::LOG_WIDTH` (the caller checks).
-fn fold_pair_map_reduce_fused<P: PackedField<Scalar: BinaryField>>(
-	cols: &mut [Column<FieldBuffer<P>, FieldSlice<'_, P>>],
+fn fold_pair_map_reduce_fused<P: PackedField<Scalar: BinaryField>, A: Allocator>(
+	alloc: &A,
+	cols: &mut [Column<FieldVec<P, A>, FieldSlice<'_, P>>],
 	r: P::Scalar,
 	p: &[P::Scalar],
 	compositions: &[BoundComposition],
@@ -456,9 +494,9 @@ fn fold_pair_map_reduce_fused<P: PackedField<Scalar: BinaryField>>(
 	reference::validate_compositions(compositions, cols.len());
 	let n = p.len(); // folded log_len minus one: the variable the chunks and tree split
 	let half = 1 << (n + 1 - P::LOG_WIDTH); // old column = [a, b], `half` packed elements each
-	let mut dsts: Vec<Option<FieldBuffer<P>>> = cols
+	let mut dsts: Vec<Option<FieldVec<P, A>>> = cols
 		.iter()
-		.map(|c| matches!(c, Column::Borrowed(_)).then(|| FieldBuffer::zeros(n + 1)))
+		.map(|c| matches!(c, Column::Borrowed(_)).then(|| FieldBuffer::zeros_in(alloc, n + 1)))
 		.collect();
 	let segs: Vec<[Seg<'_, P>; 2]> = cols
 		.iter_mut()
@@ -494,14 +532,16 @@ fn fold_pair_map_reduce_fused<P: PackedField<Scalar: BinaryField>>(
 		.collect();
 
 	let chunk_vars = n.min(MAX_CHUNK_VARS.max(P::LOG_WIDTH));
-	let eq_chunk = eq_ind_partial_eval::<P>(&p[..chunk_vars]);
+	let eq_chunk = eq_ind_partial_eval_in::<A, P>(alloc, &p[..chunk_vars]);
+	// Bind a shared slice before entering the parallel closure because `A::Vec<P>` is not `Sync`.
+	let eq_slice = eq_chunk.as_ref();
 	let r = P::broadcast(r);
 	let map = |cols: Vec<[Seg<'_, P>; 2]>| {
 		let (lo, hi): (Vec<_>, Vec<_>) = cols
 			.into_iter()
 			.map(|[l, h]| (l.fold(r), h.fold(r)))
 			.unzip();
-		chunk_map_eq(compositions, eq_chunk.as_ref(), &lo, &hi)
+		chunk_map_eq(compositions, eq_slice, &lo, &hi)
 	};
 	let sums = reduce_tree(segs, n - chunk_vars, chunk_vars, p, &split_cols, &map);
 
@@ -515,30 +555,34 @@ fn fold_pair_map_reduce_fused<P: PackedField<Scalar: BinaryField>>(
 	unflatten_evals(compositions, &flat)
 }
 
-impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for FastCompute<P> {
-	type FieldVec = FieldBuffer<P>;
+impl<P: PackedField<Scalar: BinaryField>, A: Allocator + Send> Compute<P::Scalar>
+	for FastCompute<P, A>
+{
+	type FieldVec = FieldVec<P, A>;
 	type FieldSlice<'a> = FieldSlice<'a, P>;
-	type WordVec = Vec<Word>;
+	type WordVec = A::Vec<Word>;
 	type WordSlice<'a> = &'a [Word];
 	type Future<'a, T: Send + 'a> = Lazy<'a, T>;
 
-	fn copy_field_from_host(&self, values: &[P::Scalar]) -> FieldBuffer<P> {
-		FieldBuffer::from_values(values)
+	fn copy_field_from_host(&self, values: &[P::Scalar]) -> FieldVec<P, A> {
+		FieldBuffer::from_values_in(&self.alloc, values)
 	}
 
-	fn copy_words_from_host(&self, words: &[Word]) -> Vec<Word> {
-		words.to_vec()
+	fn copy_words_from_host(&self, words: &[Word]) -> A::Vec<Word> {
+		let mut buf = self.alloc.alloc(words.len());
+		buf.extend_from_slice(words);
+		buf
 	}
 
-	fn as_slice<'a>(&self, v: &'a FieldBuffer<P>) -> FieldSlice<'a, P> {
+	fn as_slice<'a>(&self, v: &'a FieldVec<P, A>) -> FieldSlice<'a, P> {
 		v.as_view()
 	}
 
-	fn as_word_slice<'a>(&self, v: &'a Vec<Word>) -> &'a [Word] {
+	fn as_word_slice<'a>(&self, v: &'a A::Vec<Word>) -> &'a [Word] {
 		v
 	}
 
-	fn to_host<'a>(&self, v: Column<FieldBuffer<P>, FieldSlice<'a, P>>) -> Lazy<'a, Vec<P::Scalar>>
+	fn to_host<'a>(&self, v: Column<FieldVec<P, A>, FieldSlice<'a, P>>) -> Lazy<'a, Vec<P::Scalar>>
 	where
 		Self: 'a,
 	{
@@ -548,8 +592,12 @@ impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for FastCompute<P> 
 		})
 	}
 
-	fn tensor_expand<'a>(&self, point: &'a [P::Scalar]) -> Lazy<'a, FieldBuffer<P>> {
-		Box::new(move || eq_ind_partial_eval(point))
+	fn tensor_expand<'a>(&self, point: &'a [P::Scalar]) -> Lazy<'a, FieldVec<P, A>>
+	where
+		Self: 'a,
+	{
+		let alloc = self.alloc;
+		Box::new(move || eq_ind_partial_eval_in(&alloc, point))
 	}
 
 	fn inner_product<'a>(&self, a: FieldSlice<'a, P>, b: FieldSlice<'a, P>) -> Lazy<'a, P::Scalar>
@@ -563,47 +611,48 @@ impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for FastCompute<P> 
 		&self,
 		mle: FieldSlice<'a, P>,
 		point: &'a [P::Scalar],
-	) -> Lazy<'a, P::Scalar> {
-		Box::new(move || evaluate(&mle, point))
+	) -> Lazy<'a, P::Scalar>
+	where
+		Self: 'a,
+	{
+		let alloc = self.alloc;
+		Box::new(move || evaluate_in(&alloc, &mle, point))
 	}
 
 	fn fold_words<'a>(
 		&self,
 		words: &'a [Word],
 		weights: &[P::Scalar; Word::BITS],
-	) -> Lazy<'a, FieldBuffer<P>>
+	) -> Lazy<'a, FieldVec<P, A>>
 	where
 		Self: 'a,
 	{
+		let alloc = self.alloc;
 		let weights = *weights;
-		Box::new(move || {
-			let folded = BitAxisFolder::new(&weights).fold::<P, _>(&GlobalAllocator, words);
-			let mut padded: Vec<P::Scalar> = folded.iter_scalars().take(words.len()).collect();
-			padded.resize(words.len().next_power_of_two(), P::Scalar::ZERO);
-			FieldBuffer::from_values(&padded)
-		})
+		Box::new(move || BitAxisFolder::new(&weights).fold::<P, A>(&alloc, words))
 	}
 
 	fn fold_highest_var<'a>(
 		&self,
-		col: Column<FieldBuffer<P>, FieldSlice<'a, P>>,
+		col: Column<FieldVec<P, A>, FieldSlice<'a, P>>,
 		r: P::Scalar,
-	) -> Lazy<'a, FieldBuffer<P>>
+	) -> Lazy<'a, FieldVec<P, A>>
 	where
 		Self: 'a,
 	{
+		let alloc = self.alloc;
 		Box::new(move || match col {
 			Column::Owned(mut v) => {
 				fold_highest_var_inplace(&mut v, r);
 				v
 			}
-			Column::Borrowed(s) => fold_highest_var(&GlobalAllocator, &s, r),
+			Column::Borrowed(s) => fold_highest_var(&alloc, &s, r),
 		})
 	}
 
 	fn fold_pair_map_reduce<'a, 's: 'a>(
 		&self,
-		cols: &'a mut [Column<FieldBuffer<P>, FieldSlice<'s, P>>],
+		cols: &'a mut [Column<FieldVec<P, A>, FieldSlice<'s, P>>],
 		r: Option<P::Scalar>,
 		eq_point: Option<&'a [P::Scalar]>,
 		compositions: &'a [BoundComposition],
@@ -611,6 +660,7 @@ impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for FastCompute<P> 
 	where
 		Self: 'a,
 	{
+		let alloc = self.alloc;
 		Box::new(move || {
 			reference::validate_compositions(compositions, cols.len());
 			let log_lens: Vec<usize> = cols
@@ -628,10 +678,10 @@ impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for FastCompute<P> 
 			if let (Some(r), Some(p)) = (r, eq_point)
 				&& n > P::LOG_WIDTH
 			{
-				return fold_pair_map_reduce_fused(cols, r, p, compositions);
+				return fold_pair_map_reduce_fused(&alloc, cols, r, p, compositions);
 			}
 			if let Some(r) = r {
-				cols.iter_mut().for_each(|col| fold_col(col, r));
+				cols.iter_mut().for_each(|col| fold_col(&alloc, col, r));
 			}
 			let views: Vec<_> = cols
 				.iter()
@@ -640,15 +690,15 @@ impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for FastCompute<P> 
 					Column::Borrowed(s) => s.as_view(),
 				})
 				.collect();
-			pair_map_reduce(&views, eq_point, compositions)
+			pair_map_reduce(&alloc, &views, eq_point, compositions)
 		})
 	}
 
-	fn join<'a, A: Send + 'a, B: Send + 'a>(
+	fn join<'a, T: Send + 'a, U: Send + 'a>(
 		&self,
-		a: Lazy<'a, A>,
-		b: Lazy<'a, B>,
-	) -> Lazy<'a, (A, B)> {
+		a: Lazy<'a, T>,
+		b: Lazy<'a, U>,
+	) -> Lazy<'a, (T, U)> {
 		Box::new(move || rayon::join(a, b))
 	}
 
@@ -656,11 +706,11 @@ impl<P: PackedField<Scalar: BinaryField>> Compute<P::Scalar> for FastCompute<P> 
 		Box::new(move || futures.into_par_iter().map(|f| f()).collect())
 	}
 
-	fn then<'a, A: Send + 'a, B: Send + 'a>(
+	fn then<'a, T: Send + 'a, U: Send + 'a>(
 		&self,
-		a: Lazy<'a, A>,
-		f: impl FnOnce(A) -> Lazy<'a, B> + Send + 'a,
-	) -> Lazy<'a, B> {
+		a: Lazy<'a, T>,
+		f: impl FnOnce(T) -> Lazy<'a, U> + Send + 'a,
+	) -> Lazy<'a, U> {
 		Box::new(move || f(a())())
 	}
 

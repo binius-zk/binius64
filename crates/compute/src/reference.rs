@@ -190,7 +190,10 @@ impl<F: BinaryField> Compute<F> for ReferenceCompute {
 		})
 	}
 
-	fn tensor_expand<'a>(&self, point: &'a [F]) -> Lazy<'a, Vec<F>> {
+	fn tensor_expand<'a>(&self, point: &'a [F]) -> Lazy<'a, Vec<F>>
+	where
+		Self: 'a,
+	{
 		Box::new(move || eq_ind_partial_eval_scalars(point))
 	}
 
@@ -201,7 +204,10 @@ impl<F: BinaryField> Compute<F> for ReferenceCompute {
 		Box::new(move || inner_product(a.iter().copied(), b.iter().copied()))
 	}
 
-	fn evaluate_multilinear<'a>(&self, mle: &'a [F], point: &'a [F]) -> Lazy<'a, F> {
+	fn evaluate_multilinear<'a>(&self, mle: &'a [F], point: &'a [F]) -> Lazy<'a, F>
+	where
+		Self: 'a,
+	{
 		Box::new(move || evaluate_inplace_scalars(mle.to_vec(), point))
 	}
 
