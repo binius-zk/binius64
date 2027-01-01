@@ -46,7 +46,7 @@ use crate::protocols::rerand::{self, OperandWitness};
 /// Panics if the two operand columns don't have equal length.
 pub fn prove<A, F, PChallenge, Channel, Data>(
 	columns: [Data; 2],
-	operands: &[OperandWitness<'_, F>],
+	operands: &[OperandWitness<'_, F, &[Word]>],
 	channel: &mut Channel,
 	compute: &FastCompute<PChallenge, A>,
 ) -> AndCheckOutput<F>
@@ -89,12 +89,13 @@ where
 	let bitand = tracing::debug_span!("Fold univariate round")
 		.in_scope(|| prover.fold::<PChallenge, _>(compute, z_challenge));
 	// The operand columns fold over the 64-point domain: the skip domain less its top dimension.
-	let lagrange = prover_message_domain
+	let lagrange: [F; Word::BITS] = prover_message_domain
 		.isomorphic::<F>()
 		.reduce_dim(Word::LOG_BITS)
-		.lagrange_evals(&z_challenge);
-	let rerand =
-		rerand::prove::<_, PChallenge, _, _>(bitand, claim, &lagrange, operands, channel, compute);
+		.lagrange_evals(&z_challenge)
+		.try_into()
+		.expect("64-point domain has Word::BITS Lagrange weights");
+	let rerand = rerand::prove(bitand, claim, &lagrange, operands, channel, compute);
 	AndCheckOutput {
 		z_challenge,
 		rerand,
