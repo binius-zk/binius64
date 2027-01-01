@@ -183,12 +183,12 @@ where
 mod test {
 	use std::{iter, iter::repeat_with};
 
-	use binius_alloc::GlobalAllocator;
-	use binius_compute_fast::{BitAxisFolder, FastCompute};
+	use binius_compute::Compute;
+	use binius_compute_fast::FastCompute;
 	use binius_core::word::Word;
 	use binius_field::{Rijndael8b, arch::OptimalPackedB128};
 	use binius_math::{
-		BinarySubspace, FieldBuffer, multilinear::evaluate::evaluate, univariate::EvaluationDomain,
+		BinarySubspace, multilinear::evaluate::evaluate, univariate::EvaluationDomain,
 	};
 	use binius_transcript::ProverTranscript;
 	use binius_verifier::{
@@ -254,11 +254,15 @@ mod test {
 
 		let one_bit_mlvs = [first_mlv, second_mlv, third_mlv];
 
-		let verifier_lagrange_evals = verifier_univariate_domain.lagrange_evals(&z_challenge);
-		let folder = BitAxisFolder::new(&verifier_lagrange_evals);
-		for (i, eval) in [a_eval, b_eval, c_eval].iter().enumerate() {
-			let folded: FieldBuffer<B128> = folder.fold(&GlobalAllocator, &one_bit_mlvs[i]);
-			assert_eq!(evaluate(&folded, &eval_point), *eval);
+		let verifier_lagrange_evals =
+			<[B128; Word::BITS]>::try_from(verifier_univariate_domain.lagrange_evals(&z_challenge))
+				.unwrap();
+		let scalar_compute = FastCompute::<B128>::new();
+		let word_slices = one_bit_mlvs.each_ref().map(Vec::as_slice);
+		let folded_cols = scalar_compute
+			.exec(scalar_compute.fold_words_batch(&word_slices, &verifier_lagrange_evals));
+		for (folded, eval) in iter::zip(&folded_cols, [a_eval, b_eval, c_eval]) {
+			assert_eq!(evaluate(folded, &eval_point), eval);
 		}
 	}
 }

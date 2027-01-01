@@ -143,13 +143,12 @@ where
 mod tests {
 	use std::{array, iter::repeat_with};
 
-	use binius_alloc::GlobalAllocator;
 	use binius_compute::{ReferenceCompute, fake::FakeDeviceCompute};
-	use binius_compute_fast::{BitAxisFolder, FastCompute};
+	use binius_compute_fast::FastCompute;
 	use binius_field::{Field, Random, Rijndael8b as B8, arch::OptimalPackedB128};
 	use binius_ip::channel::Error as ChannelError;
 	use binius_math::{
-		BinarySubspace, FieldBuffer,
+		BinarySubspace,
 		multilinear::{eq::eq_ind_partial_eval_scalars, evaluate::evaluate},
 		test_utils::random_scalars,
 		univariate::EvaluationDomain,
@@ -287,20 +286,24 @@ mod tests {
 			assert_eq!(output, verified, "at log_and = {log_and}, log_zs = {log_zs:?}");
 
 			// Each operand eval is its folded column at its point's prefix of the unified point.
-			let lagrange = andcheck_domain()
-				.reduce_dim(Word::LOG_BITS)
-				.lagrange_evals(&output.z_challenge);
-			let folder = &BitAxisFolder::new(&lagrange);
-			let rerand = output.rerand;
-			let expected = reductions
+			let lagrange = <[B128; Word::BITS]>::try_from(
+				andcheck_domain()
+					.reduce_dim(Word::LOG_BITS)
+					.lagrange_evals(&output.z_challenge),
+			)
+			.unwrap();
+			let compute = FastCompute::<B128>::new();
+			let word_slices = reductions
 				.iter()
-				.flat_map(|reduction| {
-					let point = &rerand.eval_point[..reduction.point.len()];
-					reduction.columns.iter().map(move |words| {
-						let folded: FieldBuffer<B128> = folder.fold(&GlobalAllocator, words);
-						evaluate(&folded, point)
-					})
-				})
+				.flat_map(|reduction| reduction.columns.iter().map(Vec::as_slice))
+				.collect::<Vec<_>>();
+			let folded_cols = compute.exec(compute.fold_words_batch(&word_slices, &lagrange));
+			let rerand = output.rerand;
+			let points = reductions.iter().flat_map(|reduction| {
+				iter::repeat_n(&rerand.eval_point[..reduction.point.len()], reduction.columns.len())
+			});
+			let expected = iter::zip(&folded_cols, points)
+				.map(|(folded, point)| evaluate(folded, point))
 				.collect::<Vec<_>>();
 			assert_eq!(rerand.operand_evals, expected);
 		}

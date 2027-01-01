@@ -3,7 +3,8 @@
 
 use binius_alloc::{BufferPool, GlobalAllocator};
 use binius_circuits::sha256::sha256_fixed;
-use binius_compute_fast::{BitAxisFolder, FastCompute};
+use binius_compute::Compute;
+use binius_compute_fast::FastCompute;
 use binius_core::{
 	ValueVec,
 	constraint_system::{ConstraintSystem, InoutSegment},
@@ -266,9 +267,11 @@ fn bench_shift_phases(c: &mut Criterion) {
 	// reduce their factors to, so a stand-in value serves.
 	let shift_ind_eval = F::random(&mut rng);
 	let r_j_tensor = eq_ind_partial_eval::<F>(&r_j);
-	let folder = BitAxisFolder::new(r_j_tensor.as_ref());
-	let public_folded = folder.fold::<P, _>(&GlobalAllocator, public_words);
-	let hidden_folded = folder.fold::<P, _>(&GlobalAllocator, hidden_words);
+	let r_j_weights = <&[F; Word::BITS]>::try_from(r_j_tensor.as_ref()).unwrap();
+	let [public_folded, hidden_folded] = <[_; 2]>::try_from(
+		compute.exec(compute.fold_words_batch(&[public_words, hidden_words], r_j_weights)),
+	)
+	.unwrap();
 	let (public_monster, hidden_monster) = key_collection.build_monster_segments::<F, P, _>(
 		&GlobalAllocator,
 		&prepared,

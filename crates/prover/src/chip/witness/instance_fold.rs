@@ -155,7 +155,8 @@ mod tests {
 	use std::iter;
 
 	use binius_alloc::GlobalAllocator;
-	use binius_compute_fast::BitAxisFolder;
+	use binius_compute::Compute;
+	use binius_compute_fast::FastCompute;
 	use binius_field::PackedGhash1x128b;
 	use binius_frontend::{CircuitBuilder, Wire};
 	use binius_math::{
@@ -320,8 +321,9 @@ mod tests {
 				committed.extend_from_slice(&vv.combined_witness()[offset..]);
 				committed.resize(committed.len() + padded_words - n_committed, Word::ZERO);
 			}
-			let folded_words =
-				BitAxisFolder::new(&bit_tensor).fold::<P, _>(&GlobalAllocator, &committed);
+			let bit_weights: [B128; Word::BITS] = bit_tensor.try_into().unwrap();
+			let compute = FastCompute::<P>::new();
+			let folded_words = compute.exec(compute.fold_words(&committed, &bit_weights));
 
 			// Route B evaluates over (word, instance), so the point is reordered to match.
 			let mut point = r_wire.to_vec();

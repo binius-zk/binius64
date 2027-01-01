@@ -386,13 +386,14 @@ impl<'a> ValueWords<'a> {
 mod tests {
 	use assert_matches::assert_matches;
 	use binius_alloc::{BufferPool, GlobalAllocator};
-	use binius_compute_fast::{BitAxisFolder, FastCompute};
+	use binius_compute::Compute;
+	use binius_compute_fast::FastCompute;
 	use binius_core::constraint_system::{AndConstraint, Shift, ShiftVariant, ValueVec};
 	use binius_field::{PackedGhash1x128b, Rijndael8b as B8};
 	use binius_frontend::{Circuit, CircuitBuilder, Wire};
 	use binius_ip::channel::Error as ChannelError;
 	use binius_math::{
-		BinarySubspace, FieldBuffer, multilinear::evaluate::evaluate, univariate::EvaluationDomain,
+		BinarySubspace, multilinear::evaluate::evaluate, univariate::EvaluationDomain,
 	};
 	use binius_transcript::{ProverTranscript, VerifierTranscript};
 	use binius_utils::checked_arithmetics::checked_log_2;
@@ -438,8 +439,12 @@ mod tests {
 		let univariate_domain = BinarySubspace::<B8>::with_dim(Word::LOG_BITS + 1)
 			.isomorphic::<B128>()
 			.reduce_dim(SKIPPED_VARS);
-		let lagrange = univariate_domain.lagrange_evals(&z_challenge);
-		let folded: FieldBuffer<B128> = BitAxisFolder::new(&lagrange).fold(&GlobalAllocator, col);
+		let lagrange: [B128; Word::BITS] = univariate_domain
+			.lagrange_evals(&z_challenge)
+			.try_into()
+			.unwrap();
+		let compute = FastCompute::<B128>::new();
+		let folded = compute.exec(compute.fold_words(col, &lagrange));
 		evaluate(&folded, eval_point)
 	}
 
