@@ -4,7 +4,8 @@
 use std::{cmp::max, iter};
 
 use binius_alloc::Allocator;
-use binius_compute_fast::{BitAxisFolder, FastCompute};
+use binius_compute::Compute;
+use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{BinaryField, Field, PackedField, WideMul};
 use binius_ip::sumcheck::{RoundCoeffs, SumcheckOutput};
@@ -89,10 +90,14 @@ where
 	// Fold each segment separately.
 	// The combined witness is never materialized.
 	// Each fold is zero-padded to enough variables to cover its own segment's length.
-	// Both columns fold against the same round tensor, so the tables are built once.
-	let folder = BitAxisFolder::new(r_j_tensor.as_ref());
-	let public_folded = folder.fold::<P, _>(alloc, words.public);
-	let hidden_folded = folder.fold::<P, _>(alloc, words.hidden);
+	// Both columns fold against the same round tensor, sharing one lookup-table build.
+	let r_j_weights = <&[F; Word::BITS]>::try_from(r_j_tensor.as_ref())
+		.expect("r_j has Word::LOG_BITS coordinates");
+	let [public_folded, hidden_folded] = <[_; 2]>::try_from(
+		compute.exec(compute.fold_words_batch(&[words.public, words.hidden], r_j_weights)),
+	)
+	.ok()
+	.expect("fold_words_batch returns one buffer per input slice");
 
 	let (public_monster, hidden_monster) =
 		key_collection.build_monster_segments(alloc, prepared, shift_ind_eval, &inner, &outer);

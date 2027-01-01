@@ -5,7 +5,8 @@
 use std::array;
 
 use binius_alloc::{Allocator, VecLike};
-use binius_compute_fast::BitAxisFolder;
+use binius_compute::Compute;
+use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{
 	BinaryField, Divisible, PackedField, U2, U4, Underlier,
@@ -45,7 +46,7 @@ use super::transpose_bits::transpose_bits;
 /// `[g * 2^r, (g + 1) * 2^r)` of word `lo * S + b`, with `g = bitrev_{h-r}(hi_rest)`, and the
 /// bit at offset `p` there carries the tensor weight `p`.
 pub struct BinarySwitchover<'alloc, P: PackedField, A: Allocator> {
-	alloc: &'alloc A,
+	compute: &'alloc FastCompute<P, A>,
 	n_vars: usize,
 	/// The log of the selector count `S`.
 	log_selectors: usize,
@@ -84,7 +85,8 @@ where
 	/// ## Preconditions
 	///
 	/// * `words.len() <= 1 << n_vars`
-	pub fn new(alloc: &'alloc A, words: &[Word], n_vars: usize) -> Self {
+	pub fn new(compute: &'alloc FastCompute<P, A>, words: &[Word], n_vars: usize) -> Self {
+		let alloc = compute.alloc_ref();
 		let state = if n_vars == 0 {
 			// No variable to bind, so the selectors are the bits of the one word.
 			let bits = array::from_fn::<_, { Word::BITS }, _>(|b| {
@@ -97,7 +99,7 @@ where
 			}
 		};
 		Self {
-			alloc,
+			compute,
 			n_vars,
 			log_selectors: Word::LOG_BITS,
 			challenges: Vec::new(),
@@ -113,9 +115,15 @@ where
 	/// ## Preconditions
 	///
 	/// * `words.len() <= 1 << n_vars`
-	pub fn new_bit(alloc: &'alloc A, words: &[Word], bit: usize, n_vars: usize) -> Self {
+	pub fn new_bit(
+		compute: &'alloc FastCompute<P, A>,
+		words: &[Word],
+		bit: usize,
+		n_vars: usize,
+	) -> Self {
 		assert!(words.len() <= 1 << n_vars, "words.len() must not exceed 2^n_vars");
 
+		let alloc = compute.alloc_ref();
 		let h = n_vars.min(Word::LOG_BITS);
 		let n_cols = 1 << (n_vars - h);
 		let column_bit = |i: usize| words.get(i).is_some_and(|word| word.extract_bit(bit));
@@ -143,7 +151,7 @@ where
 			SwitchoverState::Pre { blocks }
 		};
 		Self {
-			alloc,
+			compute,
 			n_vars,
 			log_selectors: 0,
 			challenges: Vec::new(),
@@ -178,8 +186,10 @@ where
 			SwitchoverState::Pre { blocks }
 				if self.challenges.len() == self.n_vars.min(Word::LOG_BITS) =>
 			{
-				let folder = BitAxisFolder::new(&padded_tensor(&self.challenges));
-				self.state = SwitchoverState::Post(folder.fold(self.alloc, blocks));
+				let weights = padded_tensor(&self.challenges);
+				self.state = SwitchoverState::Post(
+					self.compute.exec(self.compute.fold_words(blocks, &weights)),
+				);
 			}
 			SwitchoverState::Pre { .. } => {}
 		}
@@ -373,15 +383,15 @@ fn fill<P: PackedField>(
 }
 
 /// The tensor of `challenges` with one weight per bit position, zero past its `2^r` weights.
-fn padded_tensor<F: BinaryField>(challenges: &[F]) -> Vec<F> {
-	let mut tensor = eq_ind_partial_eval_scalars(challenges);
-	tensor.resize(Word::BITS, F::ZERO);
-	tensor
+fn padded_tensor<F: BinaryField>(challenges: &[F]) -> [F; Word::BITS] {
+	let tensor = eq_ind_partial_eval_scalars(challenges);
+	let mut weights = [F::ZERO; Word::BITS];
+	weights[..tensor.len()].copy_from_slice(&tensor);
+	weights
 }
 
 #[cfg(test)]
 mod tests {
-	use binius_alloc::GlobalAllocator;
 	use binius_field::{Field, FieldOps, Maskable};
 	use binius_math::{
 		multilinear::evaluate::evaluate,
@@ -419,9 +429,10 @@ mod tests {
 
 			// A single-bit switchover must agree with the full one on its bit.
 			let bit = rng.random_range(0..Word::BITS);
-			let mut switchover = BinarySwitchover::<P, _>::new(&GlobalAllocator, &words, n_vars);
+			let compute = FastCompute::<P>::new();
+			let mut switchover = BinarySwitchover::<P, _>::new(&compute, &words, n_vars);
 			let mut bit_switchover =
-				BinarySwitchover::<P, _>::new_bit(&GlobalAllocator, &words, bit, n_vars);
+				BinarySwitchover::<P, _>::new_bit(&compute, &words, bit, n_vars);
 			for &challenge in &challenges {
 				switchover.fold(challenge);
 				bit_switchover.fold(challenge);

@@ -76,12 +76,13 @@ where
 
 	// ponytail: ten columns in the sumcheck where two theta-combined tables would do (spec §4.7.1).
 	// Combine them only if this sumcheck shows in a profile.
-	let fold_futures = operands
+	let word_slices = operands
 		.iter()
 		.flat_map(|operand| operand.words.iter().copied())
-		.map(|words| compute.fold_words(words, lagrange))
 		.collect::<Vec<_>>();
-	let mut folded_cols = compute.exec(compute.join_all(fold_futures)).into_iter();
+	let mut folded_cols = compute
+		.exec(compute.fold_words_batch(&word_slices, lagrange))
+		.into_iter();
 
 	let operand_provers = operands.iter().map(|operand| {
 		let OperandClaims { point, columns } = &operand.claims;
