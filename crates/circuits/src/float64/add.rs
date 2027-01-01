@@ -1,4 +1,5 @@
 // Copyright 2025 Irreducible Inc.
+// Copyright 2027 The Binius Developers
 use binius_core::Word;
 use binius_frontend::{CircuitBuilder, Wire};
 
@@ -103,7 +104,8 @@ pub fn float64_add(builder: &CircuitBuilder, a: Wire, b: Wire) -> Wire {
 fn fp64_ext_sig_and_exp(b: &CircuitBuilder, p: &Fp64Parts) -> (Wire, Wire) {
 	let one52 = b.add_constant_64(1u64 << 52);
 
-	let sig_norm = b.shl(b.bor(one52, p.frac), 11);
+	// `p.frac` occupies bits 0..52, disjoint from `1 << 52`.
+	let sig_norm = b.shl(b.bxor(one52, p.frac), 11);
 	let sig_sub = b.shl(p.frac, 11);
 	let sig = b.select(p.is_norm, sig_norm, sig_sub);
 
@@ -130,12 +132,13 @@ fn fp64_order_by_exp(
 ) -> (Wire, Wire, Wire, Wire, Wire, Wire, Wire) {
 	let a_lt_b = b.icmp_ult(exp_a, exp_b);
 
+	// Conditional swap: once `first = select(cond, b, a)`, `second = a ^ b ^ first`.
 	let exp_a_ordered = b.select(a_lt_b, exp_b, exp_a);
-	let exp_b_ordered = b.select(a_lt_b, exp_a, exp_b);
+	let exp_b_ordered = b.bxor(b.bxor(exp_a, exp_b), exp_a_ordered);
 	let sig_a_ordered = b.select(a_lt_b, sig_b, sig_a);
-	let sig_b_ordered = b.select(a_lt_b, sig_a, sig_b);
+	let sig_b_ordered = b.bxor(b.bxor(sig_a, sig_b), sig_a_ordered);
 	let sign_a_ordered = b.select(a_lt_b, sign_b, sign_a);
-	let sign_b_ordered = b.select(a_lt_b, sign_a, sign_b);
+	let sign_b_ordered = b.bxor(b.bxor(sign_a, sign_b), sign_a_ordered);
 
 	(
 		sig_a_ordered,
@@ -158,12 +161,10 @@ fn fp64_order_by_exp(
 /// Output:
 /// - `aligned` where bit0 = old_bit0 | sticky (i.e., precise sticky folding).
 fn fp64_align_with_sticky(b: &CircuitBuilder, sig_b: Wire, d: Wire) -> Wire {
-	let (mut v, sticky) = var_shr_with_sticky(b, sig_b, d, true);
+	let (v, sticky) = var_shr_with_sticky(b, sig_b, d, true);
 
-	// (v & ~1) | (v & 1) | (sticky & 1) == v | (sticky & 1): the fold only ever
-	// sets bit 0, so clearing it first is dead work.
-	v = b.bor(v, b.band(sticky, one(b)));
-	v
+	// `sticky` is already 0/1 in bit 0, so folding sticky only ever sets bit 0.
+	b.bor(v, sticky)
 }
 
 /// Magnitude add path (same signs), with one-bit renormalize if carry=1.
@@ -177,23 +178,18 @@ fn fp64_align_with_sticky(b: &CircuitBuilder, sig_b: Wire, d: Wire) -> Wire {
 fn fp64_add_path(b: &CircuitBuilder, sig_a: Wire, s_b: Wire, exp_a: Wire) -> (Wire, Wire) {
 	let (sum_raw, carry_mask) = b.iadd(sig_a, s_b);
 
-	// Detect final carry-out (bit63 of carry mask) as 0/1 and as a select mask
-	let carry_bit01 = bit_lsb(b, carry_mask, 63); // 0/1
-	let carry_sel_mask = bit_msb01(b, carry_mask, 63); // use carry's MSB directly as MSB-bool
+	// Final carry-out sits in bit 63 of `carry_mask`.
+	let carry_bit01 = msb_to_lsb01(b, carry_mask);
 
-	// if carry: shift 1 and update sticky := old R | old S
-	let sum_shift1 = b.shr(sum_raw, 1);
+	// If carry: shift right by 1, inject carry into bit 63, and replace bit 0 with old_R | old_S.
+	// The three fields — bit 63 (`MSB_ONE`), bits 1..63 (`(sum_raw >> 2) << 1`), and bit 0
+	// (`new_s`) — are pairwise disjoint, so XOR combines them with no extra AND constraints.
 	let old_r = bit_lsb(b, sum_raw, 9);
-	let old_s = b.band(sum_raw, one(b));
+	let old_s = bit_lsb(b, sum_raw, 0);
 	let new_s = b.bor(old_r, old_s);
-
-	// Inject carry into bit63 when renormalizing: (carry_bit01 << 63)
-	let carry_hi = b.shl(carry_bit01, 63);
-	let sum_shift1_with_carry = b.bor(sum_shift1, carry_hi);
-
-	let keep = b.bnot(one(b));
-	let sum_shift1clr = b.band(sum_shift1_with_carry, keep);
-	let sum_norm = b.select(carry_sel_mask, b.bor(sum_shift1clr, new_s), sum_raw);
+	let sum_mid = b.shl(b.shr(sum_raw, 2), 1);
+	let sum_renorm = b.bxor(b.bxor(b.add_constant(Word::MSB_ONE), sum_mid), new_s);
+	let sum_norm = b.select(carry_mask, sum_renorm, sum_raw);
 
 	// Increment exponent by carry (0/1)
 	let exp_add = b.iadd(exp_a, carry_bit01).0;
@@ -222,20 +218,16 @@ fn fp64_sub_path(
 ) -> (Wire, Wire, Wire, Wire) {
 	let a_lt_b = b.icmp_ult(sig_a, s_b);
 	let big = b.select(a_lt_b, s_b, sig_a);
-	let small = b.select(a_lt_b, sig_a, s_b);
+	let small = b.bxor(b.bxor(sig_a, s_b), big);
 	let diff_raw = isub(b, big, small);
 	let sign_sub = b.select(a_lt_b, sign_b, sign_a);
 	let mags_eq = b.icmp_eq(sig_a, s_b);
 
+	// `clz64` always returns a value in `0..=63`, so no clamping at 63 is needed.
 	let lz = clz64(b, diff_raw);
-	let c64 = b.add_constant_64(64);
-	let c63 = b.add_constant_64(63);
-	let lt64 = b.icmp_ult(lz, c64);
-	let lz_clamped = b.select(lt64, lz, c63);
-
 	let exp_a_m1 = isub(b, exp_a, one(b));
-	let lz_lt_expm1 = b.icmp_ult(lz_clamped, exp_a_m1);
-	let sh = b.select(lz_lt_expm1, lz_clamped, exp_a_m1);
+	let lz_lt_expm1 = b.icmp_ult(lz, exp_a_m1);
+	let sh = b.select(lz_lt_expm1, lz, exp_a_m1);
 
 	let diff_norm = var_shl(b, diff_raw, sh);
 	let exp_sub = isub(b, exp_a, sh);
@@ -309,7 +301,7 @@ fn fp64_finish_specials(
 	// If any operand is infinity (with either same signs or only one inf), pick its sign.
 	let any_inf = b.bor(pa.is_inf, pb.is_inf);
 	let inf_sign = b.select(pb.is_inf, pb.sign, pa.sign);
-	let packed_inf = b.bor(b.band(inf_sign, b.add_constant(Word::MSB_ONE)), inf_payload);
+	let packed_inf = b.bxor(b.shl(b.shr(inf_sign, 63), 63), inf_payload);
 
 	let with_inf = b.select(any_inf, packed_inf, finite_or_inf);
 	b.select(nan_mask, qnan, with_inf)

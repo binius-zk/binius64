@@ -1,4 +1,5 @@
 // Copyright 2025 Irreducible Inc.
+// Copyright 2027 The Binius Developers
 use binius_frontend::{CircuitBuilder, Wire};
 
 use super::utils::*;
@@ -64,22 +65,17 @@ pub fn fp64_mul_make_round_base(b: &CircuitBuilder, m_a: Wire, m_b: Wire) -> (Wi
 	let top105_bit01 = bit_lsb(b, hi, 41); // 0/1
 	let top105_sel = bit_msb01(b, hi, 41); // same bit as top105_bit01 but as MSB-bool
 
-	// Precompute both shifts and stickies:
-	// s = 41
+	// Precompute both candidate shifts:
 	let y41 = shr128_to_u64_const(b, hi, lo, 41);
-	let sticky41 = sticky_from_low_k(b, lo, 41);
-	// s = 42
 	let y42 = shr128_to_u64_const(b, hi, lo, 42);
-	let sticky42 = sticky_from_low_k(b, lo, 42);
-
-	// Select by normalization decision
 	let y = b.select(top105_sel, y42, y41);
-	let sticky01 = b.select(top105_sel, sticky42, sticky41);
 
-	// Fold sticky into bit 0.
-	// (y & ~1) | (y & 1) | sticky01 == y | sticky01: `sticky01` is 0 or 1 and the
-	// fold only ever sets bit 0, so clearing it first is dead work.
-	let sig_round_base = b.bor(y, sticky01);
+	// Sticky from the low 42 bits works for both s = 41 and s = 42:
+	// - when s = 42, bit 0 is `lo[42] | (lo[0..42] != 0)`;
+	// - when s = 41, bit 0 of `y41` is already `lo[41]`, so `lo[41] | (lo[0..42] != 0) == lo[41] |
+	//   (lo[0..41] != 0)`.
+	let sticky42 = sticky_from_low_k(b, lo, 42);
+	let sig_round_base = b.bor(y, sticky42);
 
 	(sig_round_base, top105_bit01) // the bit is 0/1 for exponent bump
 }
@@ -113,12 +109,14 @@ pub fn fp64_mul_finish_specials(
 	let any_nan = b.bor(pa.is_nan, pb.is_nan);
 	let any_inf = b.bor(pa.is_inf, pb.is_inf);
 	let any_zero = b.bor(pa.is_zero, pb.is_zero);
-	let inf_times_zero = b.bor(b.band(pa.is_inf, pb.is_zero), b.band(pb.is_inf, pa.is_zero));
+	// `is_inf` and `is_zero` are mutually exclusive per operand, so `(a_inf | b_inf) & (a_zero |
+	// b_zero)` equals `(a_inf & b_zero) | (b_inf & a_zero)`.
+	let inf_times_zero = b.band(any_inf, any_zero);
 
 	let nan_mask = b.bor(any_nan, inf_times_zero);
 
-	let sign_msb = b.band(sign_xor, b.add_constant_64(1u64 << 63));
-	let packed_inf = b.bor(sign_msb, inf_payload);
+	let sign_msb = b.shl(b.shr(sign_xor, 63), 63);
+	let packed_inf = b.bxor(sign_msb, inf_payload);
 
 	// Layered precedence: start with finite, then Zero, then Inf, then NaN
 	let with_zero = b.select(any_zero, sign_msb, finite_result);
@@ -144,14 +142,19 @@ pub fn float64_mul(builder: &CircuitBuilder, a: Wire, b: Wire) -> Wire {
 	let pa = fp64_unpack(builder, a);
 	let pb = fp64_unpack(builder, b);
 
-	// Early combine: multiplicands & base exponent/sign
-	let (m_a, m_b, exp_pre, sign_msb) = fp64_mul_prepare(builder, &pa, &pb);
+	// Early combine: 53-bit multiplicands, effective exponents, and XOR sign
+	let (m_a, exp_eff_a) = fp64_sig53_and_exp(builder, &pa);
+	let (m_b, exp_eff_b) = fp64_sig53_and_exp(builder, &pb);
+	let sign_msb = builder.bxor(pa.sign, pb.sign);
 
 	// 106-bit product -> round-base 64-bit (integer at bit63) + norm adjust bit
 	let (sig_round_base_uncut, norm_shift1_bit01) = fp64_mul_make_round_base(builder, m_a, m_b);
 
-	// Exponent bump for normalization: exp_round_base = exp_pre + (norm_shift1?1:0)
-	let exp_round_base = builder.iadd(exp_pre, norm_shift1_bit01).0;
+	// Combine bias subtraction and 0/1 normalization bump into one subtraction:
+	// since bit 0 of 1023 is 1, `1023 - norm_shift1_bit01 == 1023 ^ norm_shift1_bit01`.
+	let exp_sum = builder.iadd(exp_eff_a, exp_eff_b).0;
+	let bias_adj = builder.bxor(builder.add_constant_64(1023), norm_shift1_bit01);
+	let exp_round_base = isub(builder, exp_sum, bias_adj);
 
 	// Pre-round underflow to subnormal domain if needed (same as addition block)
 	let (sig_round_base, exp_for_round, exp_lt_1) =
