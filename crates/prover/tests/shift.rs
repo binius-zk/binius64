@@ -3,9 +3,9 @@
 
 use std::array;
 
-use binius_alloc::GlobalAllocator;
 use binius_circuits::{fixed_byte_vec::ByteVec, sha256::sha256_varlen};
-use binius_compute_fast::{BitAxisFolder, FastCompute};
+use binius_compute::Compute;
+use binius_compute_fast::FastCompute;
 use binius_core::{
 	constraint_system::{
 		AndConstraint, BmulConstraint, ConstraintSystem, ImulConstraint, InoutSegment, ValueVec,
@@ -316,7 +316,9 @@ pub fn evaluate_witness<F: BinaryField>(words: &[Word], r_j: &[F], r_y: &[F]) ->
 	let r_j_tensor = eq_ind_partial_eval::<F>(r_j);
 	let r_y_tensor = eq_ind_partial_eval::<F>(r_y);
 
-	let r_j_witness = BitAxisFolder::new(r_j_tensor.as_ref()).fold::<F, _>(&GlobalAllocator, words);
+	let weights: &[F; Word::BITS] = r_j_tensor.as_ref().try_into().unwrap();
+	let compute = FastCompute::<F>::new();
+	let r_j_witness = compute.exec(compute.fold_words(words, weights));
 
 	inner_product_buffers(&r_j_witness, &r_y_tensor)
 }

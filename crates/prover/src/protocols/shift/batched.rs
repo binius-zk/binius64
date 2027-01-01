@@ -5,7 +5,8 @@
 use std::iter;
 
 use binius_alloc::Allocator;
-use binius_compute_fast::{BitAxisFolder, FastCompute};
+use binius_compute::Compute;
+use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{BinaryField, PackedField};
 use binius_ip_prover::channel::IPProverChannel;
@@ -132,8 +133,10 @@ where
 	// Phase 4: the witness folded at the bit position challenge `r_j`, per segment.
 
 	let r_j_tensor = eq_ind_partial_eval::<F>(&r_j);
+	let r_j_weights = <&[F; Word::BITS]>::try_from(r_j_tensor.as_ref())
+		.expect("r_j has Word::LOG_BITS coordinates");
 	// The public fold is a raw-word fold; the hidden fold contracts the already-oblong bits.
-	let public_folded = BitAxisFolder::new(r_j_tensor.as_ref()).fold::<P, _>(alloc, public_words);
+	let public_folded = compute.exec(compute.fold_words(public_words, r_j_weights));
 	let hidden_folded = folded_witness.fold_bits::<P>(r_j_tensor.as_ref(), alloc);
 
 	let (public_monster, hidden_monster) = key_collection.build_monster_segments::<F, P, _>(
@@ -279,18 +282,25 @@ mod tests {
 	) -> [B128; 3] {
 		let columns = OperandColumns::build(table, constants, and_constraints, &GlobalAllocator);
 		let [a, b] = columns.as_slices();
-		let lagrange = domain_subspace.lagrange_evals::<B128>(&r_z);
+		let lagrange: [B128; Word::BITS] = domain_subspace
+			.lagrange_evals::<B128>(&r_z)
+			.try_into()
+			.unwrap();
+		let compute = FastCompute::<P>::new();
 		let row_point: Vec<B128> = r_rho.iter().chain(r_x).copied().collect();
-		let operand_eval = |column: &[Word]| {
-			let folded_column =
-				BitAxisFolder::new(&lagrange).fold::<P, _>(&GlobalAllocator, column);
-			evaluate(&folded_column, &row_point)
-		};
 		// The batch witness stores only the `A` and `B` columns.
 		// The reduction reads `C` as the word-by-word AND of the two.
 		// Materialize that same derived column so its evaluation matches the reduction's claim.
 		let c_column: Vec<Word> = iter::zip(a, b).map(|(&a, &b)| a & b).collect();
-		[operand_eval(a), operand_eval(b), operand_eval(&c_column)]
+		let [a_folded, b_folded, c_folded] = <[_; 3]>::try_from(
+			compute.exec(compute.fold_words_batch(&[a, b, c_column.as_slice()], &lagrange)),
+		)
+		.unwrap();
+		[
+			evaluate(&a_folded, &row_point),
+			evaluate(&b_folded, &row_point),
+			evaluate(&c_folded, &row_point),
+		]
 	}
 
 	// Folds a contiguous run of value-vector words over the instance axis, one FoldedWord per word.

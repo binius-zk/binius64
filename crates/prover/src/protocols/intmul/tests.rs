@@ -1,8 +1,8 @@
 // Copyright 2025 Irreducible Inc.
 // Copyright 2026-2027 The Binius Developers
 
-use binius_alloc::GlobalAllocator;
-use binius_compute_fast::{BitAxisFolder, FastCompute};
+use binius_compute::Compute;
+use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{Ghash128b, PackedGhash2x128b, Random};
 use binius_iop::channel::{OracleSpec, naive::NaiveVerifierChannel};
@@ -33,8 +33,9 @@ pub fn evaluate_witness(words: &[Word], eval_point: &[F]) -> F {
 	let prefix_tensor = eq_ind_partial_eval::<F>(prefix);
 	let suffix_tensor = eq_ind_partial_eval::<F>(suffix);
 
-	let partially_folded_witness =
-		BitAxisFolder::new(prefix_tensor.as_ref()).fold::<F, _>(&GlobalAllocator, words);
+	let weights: &[F; Word::BITS] = prefix_tensor.as_ref().try_into().unwrap();
+	let compute = FastCompute::<F>::new();
+	let partially_folded_witness = compute.exec(compute.fold_words(words, weights));
 
 	inner_product_buffers(&partially_folded_witness, &suffix_tensor)
 }

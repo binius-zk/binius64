@@ -4,6 +4,7 @@
 use std::iter;
 
 use binius_alloc::Allocator;
+use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{BinaryField, Field, PackedField, WideMul};
 use binius_ip::sumcheck::RoundCoeffs;
@@ -51,7 +52,7 @@ impl<'alloc, F: BinaryField, P: PackedField<Scalar = F>, A: Allocator>
 	/// per-selector claims. Supplying the equality-indicator tensor `eq_k(γ, ·)` as the weights
 	/// batches the claims with `eq_k(γ, i)`.
 	pub fn new(
-		alloc: &'alloc A,
+		compute: &'alloc FastCompute<P, A>,
 		selected: FieldVec<P, A>,
 		claims: Vec<Claim<F>>,
 		words: &[Word],
@@ -83,7 +84,7 @@ impl<'alloc, F: BinaryField, P: PackedField<Scalar = F>, A: Allocator>
 			.map(|Claim { point, value }| (ChunkedEqTracker::new(MAX_CHUNK_VARS, &point), value))
 			.collect::<(Vec<_>, Vec<_>)>();
 
-		let switchover = BinarySwitchover::new(alloc, words, n_vars);
+		let switchover = BinarySwitchover::new(compute, words, n_vars);
 		let last_coeffs_or_sums = RoundState::Claim(sums);
 
 		Self {
@@ -370,8 +371,9 @@ mod tests {
 		// The prover reduces the per-selector claims to a single weighted sumcheck claim.
 		let claim: F = izip!(&claims, &weights).map(|(c, &w)| c.value * w).sum();
 
+		let compute = FastCompute::<P>::new();
 		let prover = SelectorMlecheckProver::new(
-			&GlobalAllocator,
+			&compute,
 			FieldBuffer::from_view_in(&GlobalAllocator, selected.as_view()),
 			claims,
 			&words,

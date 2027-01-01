@@ -4,7 +4,8 @@
 use std::iter;
 
 use binius_alloc::Allocator;
-use binius_compute_fast::{BitAxisFolder, FastCompute};
+use binius_compute::Compute;
+use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{BinaryField, Divisible, PackedField};
 use binius_iop_prover::{
@@ -345,7 +346,7 @@ where
 		// stay packed in words until the switchover. It binds at the Phase-2 constraint point
 		// `b_eval_point` (r_2) — reused for free from the `b` re-randomization.
 		let low_bits = [a_exponents, b_exponents, c_lo_exponents]
-			.map(|exponents| BinarySwitchover::<P, _>::new_bit(alloc, exponents, 0, n_vars));
+			.map(|exponents| BinarySwitchover::<P, _>::new_bit(self.compute, exponents, 0, n_vars));
 		let overflow_prover = MleToSumCheckDecorator::new(BitColumnMlecheckProver::new(
 			low_bits,
 			b_eval_point.to_vec(),
@@ -357,7 +358,11 @@ where
 		// `b_eval_point` (r_2) to the shared point via a single-claim MLE-eval check.
 		assert!(b_exponents.len() <= 1 << n_vars);
 		let b_tensor = eq_ind_partial_eval_scalars(r_ib);
-		let b_folded = BitAxisFolder::new(&b_tensor).fold::<P, _>(alloc, b_exponents);
+		let b_weights = <&[F; Word::BITS]>::try_from(b_tensor.as_slice())
+			.expect("r_ib has Word::LOG_BITS coordinates");
+		let b_folded = self
+			.compute
+			.exec(self.compute.fold_words(b_exponents, b_weights));
 		let b_sumcheck_prover = MleToSumCheckDecorator::new(multilinear_eval_prover(
 			alloc,
 			b_folded,
@@ -502,8 +507,13 @@ where
 		// are fixed against it.
 		let gamma = self.channel.sample_many(Word::LOG_BITS);
 		let eq_weights = eq_ind_partial_eval_scalars(&gamma);
-		let selector_prover =
-			SelectorMlecheckProver::new(alloc, selector, selector_claims, b_exponents, eq_weights);
+		let selector_prover = SelectorMlecheckProver::new(
+			self.compute,
+			selector,
+			selector_claims,
+			b_exponents,
+			eq_weights,
+		);
 
 		let c_root_sumcheck_prover =
 			bivariate_product_mle::new(alloc, c_lo_hi_roots, c_eval_point.to_vec(), c_root_eval);

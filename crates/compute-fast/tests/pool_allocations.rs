@@ -89,8 +89,9 @@ fn run_ops<A: Allocator>(
 	// evaluate_multilinear
 	let _ = c.exec(c.evaluate_multilinear(c.as_slice(borrowed[0]), inputs.point));
 
-	// fold_words (512 KiB output)
+	// fold_words and fold_words_batch (512 KiB output per slice)
 	drop(c.exec(c.fold_words(inputs.words, inputs.weights)));
+	drop(c.exec(c.fold_words_batch(&[inputs.words, inputs.words], inputs.weights)));
 
 	// fold_highest_var on borrowed slice (512 KiB output)
 	drop(c.exec(c.fold_highest_var(Column::Borrowed(c.as_slice(borrowed[0])), inputs.point[0])));

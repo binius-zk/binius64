@@ -300,8 +300,8 @@ impl<F: BinaryField + From<B8>> B8ToExtMulMap<F> {
 mod test {
 	use std::iter::repeat_with;
 
-	use binius_alloc::GlobalAllocator;
-	use binius_compute_fast::BitAxisFolder;
+	use binius_compute::Compute;
+	use binius_compute_fast::FastCompute;
 	use binius_field::{Field, Ghash128b as B128, Random};
 	use binius_math::{BinarySubspace, FieldBuffer, univariate::EvaluationDomain};
 	use binius_utils::checked_arithmetics::log2_ceil_usize;
@@ -441,12 +441,16 @@ mod test {
 		let expected_next_round_sum = verifier_message_domain
 			.extrapolate(&first_round_message_coeffs, &first_sumcheck_challenge);
 
-		let lagrange_evals = verifier_input_domain.lagrange_evals(&first_sumcheck_challenge);
-		let folder = BitAxisFolder::new(&lagrange_evals);
-
-		let folded_first_mle: FieldBuffer<B128> = folder.fold(&GlobalAllocator, mlv_1);
-		let folded_second_mle: FieldBuffer<B128> = folder.fold(&GlobalAllocator, mlv_2);
-		let folded_third_mle: FieldBuffer<B128> = folder.fold(&GlobalAllocator, &mlv_3);
+		let lagrange_evals = <[B128; Word::BITS]>::try_from(
+			verifier_input_domain.lagrange_evals(&first_sumcheck_challenge),
+		)
+		.unwrap();
+		let compute = FastCompute::<B128>::new();
+		let [folded_first_mle, folded_second_mle, folded_third_mle] = <[_; 3]>::try_from(
+			compute
+				.exec(compute.fold_words_batch(&[mlv_1, mlv_2, mlv_3.as_slice()], &lagrange_evals)),
+		)
+		.unwrap();
 
 		let upcasted_small_field_challenges: Vec<_> = small_field_zerocheck_challenges
 			.iter()

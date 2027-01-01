@@ -20,7 +20,7 @@
 //! what costs, so a caller folding several lists against one point builds it once and reuses it.
 //!
 //! To contract the bit axis into one field element per word, see
-//! [`binius_compute_fast::BitAxisFolder`].
+//! [`binius_compute::Compute::fold_words`].
 //!
 //! [Method of Four Russians]: <https://en.wikipedia.org/wiki/Method_of_Four_Russians>
 

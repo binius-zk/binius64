@@ -450,6 +450,32 @@ pub trait Compute<F: BinaryField>: Sync {
 	where
 		Self: 'a;
 
+	/// Contracts the bit axis of each word slice in `words` against a shared `weights` vector.
+	///
+	/// Produces the same buffers in the same order as calling [`fold_words`](Self::fold_words) on
+	/// each slice individually, while letting a backend preprocess `weights` once (for example,
+	/// building Method-of-Four-Russians lookup tables once) and reuse that preprocessing across
+	/// every slice in the batch.
+	///
+	/// # Arguments
+	///
+	/// * `words` - Read-only word slices to fold; slices may have different lengths, and an empty
+	///   batch yields an empty `Vec`.
+	/// * `weights` - Shared per-bit field weights, one for each of the `Word::BITS` (64) bit
+	///   positions.
+	///
+	/// # Returns
+	///
+	/// A future yielding a `Vec` of owned [`FieldVec`](Self::FieldVec)s of the same length and
+	/// order as `words`, where entry `i` has length `words[i].len().next_power_of_two()`.
+	fn fold_words_batch<'a>(
+		&self,
+		words: &[Self::WordSlice<'a>],
+		weights: &[F; Word::BITS],
+	) -> Self::Future<'a, Vec<Self::FieldVec>>
+	where
+		Self: 'a;
+
 	/// Binds the highest variable $X_{n-1}$ of an $n$-variate multilinear column to `r`.
 	///
 	/// Given an $n$-variate multilinear $f$ of length $2^n$ ($n \ge 1$), computes the

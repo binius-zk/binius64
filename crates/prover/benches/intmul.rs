@@ -390,7 +390,7 @@ fn bench_intmul_components(c: &mut Criterion) {
 			},
 			|(a_root, claims, eq_weights)| {
 				let selector_prover = SelectorMlecheckProver::new(
-					alloc,
+					&compute,
 					a_root,
 					claims,
 					witness.b_exponents,

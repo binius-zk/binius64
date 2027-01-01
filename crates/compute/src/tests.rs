@@ -1,5 +1,7 @@
 // Copyright 2026-2027 The Binius Developers
 
+use std::iter;
+
 use binius_core::word::Word;
 use binius_field::{Field, Ghash128b as B128};
 use binius_math::{
@@ -64,11 +66,30 @@ fn check_fold_words<C: Compute<B128>>(c: &C) {
 	let weights: [B128; Word::BITS] = random_scalars::<B128>(&mut rng, Word::BITS)
 		.try_into()
 		.unwrap();
-	for n_words in [1, 5, 64, 100] {
-		let words = random_words(&mut rng, n_words);
-		let dev = c.copy_words_from_host(&words);
-		let got = download(c, &c.exec(c.fold_words(c.as_word_slice(&dev), &weights)));
-		assert_eq!(got, reference::fold_words(&words, &weights));
+	let word_lists = [0, 1, 5, 64, 100]
+		.into_iter()
+		.map(|n_words| random_words(&mut rng, n_words))
+		.collect::<Vec<_>>();
+	let devs = word_lists
+		.iter()
+		.map(|words| c.copy_words_from_host(words))
+		.collect::<Vec<_>>();
+	let slices = devs
+		.iter()
+		.map(|dev| c.as_word_slice(dev))
+		.collect::<Vec<_>>();
+
+	for (words, &slice) in iter::zip(&word_lists, &slices) {
+		let got = download(c, &c.exec(c.fold_words(slice, &weights)));
+		assert_eq!(got, reference::fold_words(words, &weights));
+	}
+
+	assert!(c.exec(c.fold_words_batch(&[], &weights)).is_empty());
+
+	let batch = c.exec(c.fold_words_batch(&slices, &weights));
+	assert_eq!(batch.len(), word_lists.len());
+	for (words, folded) in iter::zip(&word_lists, &batch) {
+		assert_eq!(download(c, folded), reference::fold_words(words, &weights));
 	}
 }
 

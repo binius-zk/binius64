@@ -191,6 +191,7 @@ where
 #[cfg(test)]
 mod tests {
 	use binius_alloc::GlobalAllocator;
+	use binius_compute_fast::FastCompute;
 	use binius_core::word::Word;
 	use binius_field::FieldOps;
 	use binius_ip_prover::sumcheck::{prove_single_mlecheck, quadratic_mlecheck_prover};
@@ -244,9 +245,10 @@ mod tests {
 		let mut expected_transcript = ProverTranscript::new(StdChallenger::default());
 		let expected_output = prove_single_mlecheck(expected_prover, &mut expected_transcript);
 
+		let compute = FastCompute::<P>::new();
 		let columns = word_lists
 			.each_ref()
-			.map(|words| BinarySwitchover::new_bit(&GlobalAllocator, words, 0, n_vars));
+			.map(|words| BinarySwitchover::new_bit(&compute, words, 0, n_vars));
 		let prover = BitColumnMlecheckProver::<P, _>::new(columns, eval_point, eval_claim);
 		let mut transcript = ProverTranscript::new(StdChallenger::default());
 		let output = prove_single_mlecheck(prover, &mut transcript);
