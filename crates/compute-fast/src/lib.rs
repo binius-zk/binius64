@@ -46,8 +46,45 @@ use binius_math::{
 		fold::{fold_highest_var, fold_highest_var_inplace},
 	},
 };
+use binius_utils::rayon::task_size::{IndexedParallelIteratorExt, min_len_for_bytes};
 pub use bit_axis::BitAxisFolder;
 use rayon::prelude::*;
+
+/// Downloads a packed field slice into a flat host `Vec` of scalars.
+///
+/// Below the byte-budget floor this writes sequentially into spare capacity so small downloads
+/// avoid Rayon handoff latency; above it, packed words unpack in parallel across workers.
+fn to_host_slice<P: PackedField>(s: FieldSlice<'_, P>) -> Vec<P::Scalar> {
+	let len = s.len();
+	if s.log_len() < P::LOG_WIDTH {
+		return s.iter_scalars().collect();
+	}
+	let mut out = Vec::with_capacity(len);
+	let spare = &mut out.spare_capacity_mut()[..len];
+	let packed = s.as_ref();
+	if packed.len() <= min_len_for_bytes::<[P; 2]>() {
+		for (dst, word) in iter::zip(spare.chunks_exact_mut(P::WIDTH), packed) {
+			for (slot, scalar) in iter::zip(dst, word.iter()) {
+				slot.write(scalar);
+			}
+		}
+	} else {
+		// Each packed word unpacks into `P::WIDTH` scalar slots, moving two packed words' worth of
+		// memory traffic (one read, one write) per iteration.
+		(spare.par_chunks_exact_mut(P::WIDTH), packed.par_iter())
+			.into_par_iter()
+			.with_min_task_bytes::<[P; 2]>()
+			.for_each(|(dst, word)| {
+				for (slot, scalar) in iter::zip(dst, word.iter()) {
+					slot.write(scalar);
+				}
+			});
+	}
+	// SAFETY: `s.log_len() >= P::LOG_WIDTH`, so `len == packed.len() * P::WIDTH` and every slot in
+	// `spare` was written exactly once.
+	unsafe { out.set_len(len) };
+	out
+}
 
 /// Multi-threaded packed-field SIMD backend using Rayon for parallelism, parameterized by an
 /// [`Allocator`] `A` for all backend-owned buffers and scratch tensors.
@@ -607,8 +644,8 @@ impl<P: PackedField<Scalar: BinaryField>, A: Allocator> Compute<P::Scalar> for F
 		Self: 'a,
 	{
 		Box::new(move || match v {
-			Column::Owned(v) => v.iter_scalars().collect(),
-			Column::Borrowed(s) => s.iter_scalars().collect(),
+			Column::Owned(v) => to_host_slice(v.as_view()),
+			Column::Borrowed(s) => to_host_slice(s),
 		})
 	}
 
