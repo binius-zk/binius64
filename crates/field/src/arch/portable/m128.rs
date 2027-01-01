@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Not, Shl, Shr};
 

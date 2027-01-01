@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Blake3 leaf hash and two-to-one compression for Merkle tree constructions.
 //!

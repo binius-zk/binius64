@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Prover for the Libra mask polynomial in ZK MLE-check protocols.
 //!

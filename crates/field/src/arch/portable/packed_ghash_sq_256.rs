@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Portable strategy selection for the `PackedGhashSq1x256b` packing.
 

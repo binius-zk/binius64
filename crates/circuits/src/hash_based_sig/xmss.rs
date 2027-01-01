@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 // Copyright (c) 2026 leanEthereum
 //! XMSS: a Merkle tree of `2^LOG_LIFETIME` WOTS public-key hashes.
 //!

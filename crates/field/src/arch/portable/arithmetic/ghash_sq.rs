@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Portable GHASH² widening multiply: three independent GHASH multiplies over the coordinates.
 //!

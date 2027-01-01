@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Wire-level constraint DSL and its lowering to core `ValueIndex` constraints.
 

@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 use binius_core::word::Word;
 use binius_math::test_utils::random_scalars;
 use binius_prover::fold_word::WordAxisFolder;

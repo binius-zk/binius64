@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! GF(2^8) Rijndael field multiplication via a branch-free bit-twiddling algorithm, vectorized
 //! per-byte across a SIMD underlier.
 //!

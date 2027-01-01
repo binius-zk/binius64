@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! That a pooled prover stops going to the global allocator for its large buffers.
 //!

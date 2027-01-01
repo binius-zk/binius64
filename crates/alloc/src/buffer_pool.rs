@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! A pool that recycles the prover's large, short-lived working buffers.
 //!

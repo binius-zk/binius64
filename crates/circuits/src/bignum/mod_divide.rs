@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Modular division hint implementation
 
 use binius_core::Word;

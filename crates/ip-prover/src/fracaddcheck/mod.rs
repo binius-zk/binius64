@@ -1,4 +1,4 @@
-// Copyright 2025-2026 The Binius Developers
+// Copyright 2025-2027 The Binius Developers
 
 //! Fractional-addition check: proving a claim about a sum of fractions.
 //!

@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Benchmark for assembling a batched per-operation witness — the operand-column layout an
 //! operation reduction consumes.
 //!

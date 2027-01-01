@@ -1,4 +1,4 @@
-// Copyright 2025-2026 The Binius Developers
+// Copyright 2025-2027 The Binius Developers
 
 use anyhow::Result;
 use binius_circuits::blake3::blake3_compress_2x;

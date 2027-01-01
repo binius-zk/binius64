@@ -1,4 +1,4 @@
-// Copyright 2025-2026 The Binius Developers
+// Copyright 2025-2027 The Binius Developers
 //! Batched execution context for circuit evaluation.
 //!
 //! This is the structure-of-arrays counterpart to the single-instance context.

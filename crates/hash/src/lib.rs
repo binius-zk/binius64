@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 #![warn(rustdoc::missing_crate_level_docs)]
 // A verifier's security must not rest on hand-written vector code, so this crate carries none.

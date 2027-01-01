@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Constant evaluation support for gates.
 
 use binius_core::{Word, constraint_system::ShiftVariant};

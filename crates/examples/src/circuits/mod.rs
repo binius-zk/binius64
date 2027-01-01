@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 // Copyright 2025 Irreducible Inc.
 pub mod bip32;
 pub mod bitcoin_block_contains_transaction;

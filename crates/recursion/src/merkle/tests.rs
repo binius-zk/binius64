@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Checks of the in-circuit Merkle gadgets against the native committing scheme they mirror.
 

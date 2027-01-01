@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 // Items in this module are conditionally used by the x86_64 GHASH backends. Depending on which
 // CLMUL target features are enabled, some items may be unused, so allow dead code here rather

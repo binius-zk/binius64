@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Portable, auto-vectorized SHA-256 multi-lane kernel.
 //!

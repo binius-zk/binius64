@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 use binius_alloc::{Allocator, BufferPool, GlobalAllocator};
 use binius_compute::{BoundComposition, Column, Composition, Compute, reference};

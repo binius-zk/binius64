@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 pub mod ghash;
 // The GHASH² strategy here is only selected where a 256-bit carry-less multiply exists;

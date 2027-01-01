@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! The BitAnd sumcheck, batched with the multiplication reductions' operand-column MLE-checks.
 //!

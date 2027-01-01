@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Unsigned less-than test returning a mask.
 //!
 //! Returns a wire whose value as an MSB-bool is true if `x < y`, and false otherwise.

@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! The partial evaluations of the bit columns of a word list, as a sumcheck binds them.
 

@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! A simulated device backend for tests: buffers live in a backend-owned arena and host code
 //! sees them only through explicit downloads. Dispatches directly on the closed

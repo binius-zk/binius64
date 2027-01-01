@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Naive [`IOPProverChannel`] for testing: writes full polynomials instead of using FRI.
 

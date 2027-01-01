@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Portable (non-CLMUL) multiplication for the Monbijou field and its degree-2 extension.
 //!
 //! These are software implementations of the algorithms in the [parent module](super), built on

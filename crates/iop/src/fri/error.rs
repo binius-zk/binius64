@@ -1,5 +1,5 @@
 // Copyright 2024-2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 use super::batch;
 use crate::{merkle_channel, merkle_tree};

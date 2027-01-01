@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! M4 proofs of a batch of BLAKE3 compressions, SHA-256 compressions, Keccak permutations, or
 //! 64-bit multiplications.
 //!

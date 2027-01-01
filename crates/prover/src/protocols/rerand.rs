@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Prover for the BitAnd sumcheck batched with the operand-column MLE-checks.
 //!

@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Itoh-Tsujii inversion for the GHASH field `GF(2^128)`.
 //!

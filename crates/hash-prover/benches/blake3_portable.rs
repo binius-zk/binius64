@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Compares Blake3 leaf-hashing on a fixed 1 MiB of field-element leaves:
 //! - the generic per-leaf scalar adapter (the baseline on `main`),

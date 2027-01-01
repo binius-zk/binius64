@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 // Copyright 2025 Irreducible Inc.
 //! BIP32 hierarchical-deterministic key derivation as a Binius64 circuit gadget.
 //!

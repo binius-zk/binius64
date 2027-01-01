@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! ZK-wrapped prover channel that runs an inner proof and then proves the outer
 //! wrapper constraint system.

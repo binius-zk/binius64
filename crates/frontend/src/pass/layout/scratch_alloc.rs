@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Slot assignment for the scratch segment of the value vector.
 //!
 //! A value no constraint references is never committed.

@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Round evaluators over a shared [`MleStore`] and the provers that drive them.
 //!

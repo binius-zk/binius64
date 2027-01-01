@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! 64-bit equality test that returns an MSB-bool indicating equality.
 //!
 //! Returns a wire whose value, as an MSB-bool, is true if `x == y` and false otherwise.

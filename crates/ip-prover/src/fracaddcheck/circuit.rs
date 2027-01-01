@@ -1,4 +1,4 @@
-// Copyright 2025-2026 The Binius Developers
+// Copyright 2025-2027 The Binius Developers
 
 //! The materialized layers of a fractional-addition circuit, and the driver that proves them.
 

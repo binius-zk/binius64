@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 // Copyright 2025 Irreducible Inc.
 //! Popcount circuit implementation for counting 1-bits in a 64-bit word.
 //!

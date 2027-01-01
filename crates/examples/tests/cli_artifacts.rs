@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! End-to-end check of the artifact files that carry a proving job between hosts.
 //!
 //! ```text

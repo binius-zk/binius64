@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! An [`IOPVerifierChannel`] dry run that records the [`OracleSpec`] sequence an IOP uses.
 

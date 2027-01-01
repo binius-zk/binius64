@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 use std::{iter, mem::MaybeUninit};
 
 use binius_utils::serialization::{DeserializeBytes, SerializationError, SerializeBytes};

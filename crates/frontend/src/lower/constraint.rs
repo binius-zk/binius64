@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Wire-level constraint records, holding [`WireOperand`]s until the wire mapping lowers them.
 

@@ -1,5 +1,5 @@
 // Copyright 2024-2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Inner products `sum_i a_i * b_i` over sequences of field elements.
 

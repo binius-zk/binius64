@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Benchmarks the store-backed round-evaluator provers on a single bivariate product `a * b`:
 //! a [`SharedSumcheckProver`] driving one [`BivariateProductEvaluator`] (the plain sum claim over

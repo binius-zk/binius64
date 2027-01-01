@@ -1,4 +1,4 @@
-// Copyright 2025-2026 The Binius Developers
+// Copyright 2025-2027 The Binius Developers
 // Copyright 2025 Irreducible Inc.
 use std::{
 	cell::{RefCell, RefMut},

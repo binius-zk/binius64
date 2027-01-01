@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! x86-64 AVX-512 SHA-256 kernel, sixteen messages at a time.
 //!

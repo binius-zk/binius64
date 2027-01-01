@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Sumcheck prover for the product of a sparse and a dense multilinear.
 

@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Direct aarch64 `PMULL`-accelerated GHASH multiplication.
 //!
 //! GHASH elements and the limbs of an unreduced product are represented as `poly64x2_t` (a SIMD

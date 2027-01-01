@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! A smoke test that the channel records arithmetic into a circuit that compiles.
 

@@ -1,5 +1,5 @@
 // Copyright 2023-2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 use binius_utils::checked_arithmetics::checked_log_2;
 

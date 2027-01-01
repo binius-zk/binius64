@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! CLMUL-based multiplication for the Monbijou field and its degree-2 extension.
 //!
 //! These implementations use carry-less multiplication (CLMUL) CPU instructions for efficient

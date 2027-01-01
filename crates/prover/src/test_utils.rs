@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! A CRC-64/GO-ISO circuit and reference implementation for building shift-heavy test witnesses.
 //!

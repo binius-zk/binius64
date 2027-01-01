@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Circuit representation in the evaluation form.
 //!
 //! The main purpose of the evaluation form is to evaluate and assign the intermediate witness

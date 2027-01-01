@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Arithmetic for the GHASH² field, a degree-2 extension of GHASH.
 //!
 //! This module implements multiplication in a GF(2^256) binary field defined as a quadratic

@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! FIPS 202 SHA-3 hash functions: SHA3-256, SHA3-384, and SHA3-512.
 //!

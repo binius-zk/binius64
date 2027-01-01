@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Prover implementation for the sumcheck protocol.
 //!
 //! This module provides functionality for executing the sumcheck proving protocol,

@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Core datatypes common to prover and verifier of Binius64.
 //!
 //! Most importantly it hosts the definition of a [`ConstraintSystem`].

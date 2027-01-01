@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Imul gate implements 64-bit × 64-bit → 128-bit unsigned multiplication.
 //! Uses the ImulConstraint: X * Y = (HI << 64) | LO
 
