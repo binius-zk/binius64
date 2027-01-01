@@ -77,8 +77,8 @@
 //! | item | AND constraints |
 //! |---|---|
 //! | one compression core, covering two chained blocks | 728 |
-//! | one observed 64-byte block, amortized | 395 |
-//! | one observed word, for the byte reversal | 4 |
+//! | one observed 64-byte block, amortized | 371 |
+//! | one observed word, for the byte reversal | 1 |
 //! | one 128-bit challenge, refills excluded | 12 |
 //! | one bit sample, refills excluded | 4 |
 //! | a refill's digest masking, on top of its epoch's compressions | 8 |
@@ -725,7 +725,7 @@ mod tests {
 	}
 
 	/// AND constraints one observed 64-byte block adds, hashing and byte reversal together.
-	const OBSERVED_BLOCK_AND: usize = 395;
+	const OBSERVED_BLOCK_AND: usize = 371;
 
 	/// Builds a circuit that observes some words then samples one challenge, and reports its cost.
 	///

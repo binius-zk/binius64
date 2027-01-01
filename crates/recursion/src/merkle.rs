@@ -51,7 +51,7 @@
 //!
 //! An AND count is a budget for the AND reduction, not a proxy for the shift reduction.
 //! The layer-depth arithmetic below is still safe, though not because it compares AND to AND.
-//! Zero tracks AND at roughly 28% on both sides of that trade, a climbed level and a fold node.
+//! Zero tracks AND at roughly 30% on both sides of that trade, a climbed level and a fold node.
 //! Its break-even therefore lands within rounding of the AND column's, and picks the same depth.
 //! These ratios are measured rather than pinned, unlike every figure in the table.
 //!
@@ -76,32 +76,32 @@
 //!
 //! | what is measured                        | AND           | BMUL          |
 //! | --------------------------------------- | ------------- | ------------- |
-//! | a one-element leaf digest               | 372           | 0             |
-//! | a sixteen-element leaf digest           | 1948          | 0             |
-//! | two one-element leaves sharing a core   | 707 per pair  | 0             |
-//! | one inner node on its own core          | 380           | 0             |
-//! | one inner node sharing a core           | 380 per node  | 0             |
-//! | one node of a verified layer's fold     | 380 per node  | 0             |
-//! | one climbed level of a lone opening     | 380           | 8             |
-//! | one climbed level of a paired opening   | 377 per query | 8 per query   |
+//! | a one-element leaf digest               | 366           | 0             |
+//! | a sixteen-element leaf digest           | 1852          | 0             |
+//! | two one-element leaves sharing a core   | 695 per pair  | 0             |
+//! | one inner node on its own core          | 368           | 0             |
+//! | one inner node sharing a core           | 368 per node  | 0             |
+//! | one node of a verified layer's fold     | 368 per node  | 0             |
+//! | one climbed level of a lone opening     | 368           | 8             |
+//! | one climbed level of a paired opening   | 365 per query | 8 per query   |
 //! | picking the layer entry of an opening   | 0             | 4 * (2^L - 1) |
 //!
 //! Write `D` for the tree depth and `L` for the depth of the layer an opening climbs to.
 //! One opening of a pair therefore costs
 //!
 //! ```text
-//!     AND  = half a shared leaf digest + 377 * (D - L)
+//!     AND  = half a shared leaf digest + 365 * (D - L)
 //!     BMUL = 8 * (D - L) + 4 * (2^L - 1)
 //! ```
 //!
-//! and the layer it lands on costs `380 * (2^L - 1)` AND once, shared by every query.
+//! and the layer it lands on costs `368 * (2^L - 1)` AND once, shared by every query.
 //!
 //! ## Choosing the layer depth
 //!
 //! Raising `L` by one level changes the bill per query, out of `n_q` queries, by
 //!
 //! ```text
-//!     AND  :  -377 + 380 * 2^L / n_q
+//!     AND  :  -365 + 368 * 2^L / n_q
 //!     BMUL :  +4 * 2^L - 8
 //! ```
 //!
@@ -116,9 +116,9 @@
 //! At `D = 20`, `n_q = 100` and one-element leaves, charging a BMUL like an AND:
 //!
 //! ```text
-//!     L = 6 :  5876 AND + 364 BMUL
-//!     L = 7 :  5740 AND + 612 BMUL
-//!     L = 8 :  5846 AND + 1116 BMUL
+//!     L = 6 :  5689 AND + 364 BMUL
+//!     L = 7 :  5560 AND + 612 BMUL
+//!     L = 8 :  5666 AND + 1116 BMUL
 //! ```
 //!
 //! AND still leads BMUL several times over, so the AND column decides.

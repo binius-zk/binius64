@@ -851,16 +851,16 @@ proptest! {
 ///
 /// The module docs derive the layer-depth trade-off from this number, so a change here means the
 /// trade-off needs re-deriving.
-const LEVEL_AND: usize = 380;
+const LEVEL_AND: usize = 368;
 
 /// AND constraints one climbed level costs each query, when two openings share cores.
-const PAIRED_LEVEL_AND: usize = 377;
+const PAIRED_LEVEL_AND: usize = 365;
 
 /// AND constraints one inner node costs on its own core.
-const NODE_AND: usize = 380;
+const NODE_AND: usize = 368;
 
 /// AND constraints one inner node costs when it shares a core with a second node.
-const PAIRED_NODE_AND: usize = 380;
+const PAIRED_NODE_AND: usize = 368;
 
 /// The AND and BMUL constraint counts of a circuit the caller builds.
 fn cost(build: impl FnOnce(&CircuitBuilder)) -> (usize, usize) {
