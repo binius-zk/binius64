@@ -58,7 +58,7 @@ hex = "0.4"
 hex-literal = "1.0.0"
 hmac = "0.13.0"
 hybrid-array = "0.4.7"
-itertools = "0.15.0"
+itertools = "0.16.0"
 jwt-simple = { version = "0.15.0", default-features = false, features = [
     "pure-rust",
 ] }
