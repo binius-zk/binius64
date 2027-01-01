@@ -8,10 +8,10 @@
 //!
 //! # Example
 //!
-//! ```rust,ignore
+//! ```
+//! use binius_circuits::popcount::popcount;
 //! use binius_core::word::Word;
-//! use binius_frontend::crate::popcount::popcount;
-//! use binius_frontend::compiler::CircuitBuilder;
+//! use binius_frontend::CircuitBuilder;
 //!
 //! // Build circuit
 //! let mut builder = CircuitBuilder::new();
@@ -23,11 +23,15 @@
 //!
 //! // Fill witness
 //! let mut w = circuit.new_witness_filler();
-//! w[input] = Word(0xFF);  // 8 bits set
+//! w[input] = Word(0xFF); // 8 bits set
 //! w[output] = Word(8);
 //!
 //! // Verify
 //! circuit.populate_wire_witness(&mut w).unwrap();
+//! circuit
+//!     .constraint_system()
+//!     .verify(&w.into_value_vec())
+//!     .unwrap();
 //! ```
 
 use binius_frontend::{CircuitBuilder, Wire};
@@ -39,6 +43,11 @@ use crate::util::clear_high_bits;
 /// This function implements the SWAR algorithm to efficiently count bits
 /// using parallel operations within a single 64-bit register.
 ///
+/// # Cost
+///
+/// * 9 AND constraints (3 bit-masking `band`s + 6 `iadd`/`isub` steps)
+/// * 0 IMUL / BMUL constraints
+///
 /// # Arguments
 /// * `builder` - The circuit builder to add constraints to
 /// * `input` - Wire containing the 64-bit value to count bits in
@@ -49,60 +58,39 @@ pub fn popcount(builder: &mut CircuitBuilder, input: Wire) -> Wire {
 	// SWAR Algorithm Implementation
 	// Reference: https://nimrod.blog/posts/algorithms-behind-popcount/#swar-algorithm
 
-	// Create constant masks used in SWAR
-	let mask_5555 = builder.add_constant_64(0x5555555555555555); // 0101...
-	let mask_3333 = builder.add_constant_64(0x3333333333333333); // 0011...
-	let mask_0f0f = builder.add_constant_64(0x0F0F0F0F0F0F0F0F); // 00001111...
-	let mask_00ff = builder.add_constant_64(0x00FF00FF00FF00FF); // 8 ones, 8 zeros...
-	let mask_0000ffff = builder.add_constant_64(0x0000FFFF0000FFFF); // 16 ones, 16 zeros...
+	let mask_5555 = builder.add_constant_64(0x5555_5555_5555_5555);
+	let mask_3333 = builder.add_constant_64(0x3333_3333_3333_3333);
+	let mask_0f0f = builder.add_constant_64(0x0F0F_0F0F_0F0F_0F0F);
 
-	// Step 1: Count bits in 2-bit groups using subtraction trick
-	// n = n - ((n >> 1) & 0x5555555555555555)
-	let n_shr_1 = builder.shr(input, 1);
-	let masked_shr_1 = builder.band(n_shr_1, mask_5555);
+	// Step 1: Count bits in 2-bit groups using subtraction:
+	// n = n - ((n >> 1) & 0x5555_5555_5555_5555)
+	let masked_shr_1 = builder.band(builder.shr(input, 1), mask_5555);
 	let zero = builder.add_constant_64(0);
 	let (n_step1, _borrow) = builder.isub_bin_bout(input, masked_shr_1, zero);
 
-	// Step 2: Sum adjacent 2-bit groups into 4-bit groups
-	// n = (n & 0x3333333333333333) + ((n >> 2) & 0x3333333333333333)
-	// IMPORTANT: We MUST mask before adding here!
-	// After Step 1, 4-bit groups can contain values up to 1010 (binary) = 10 (decimal)
-	// Without masking first, adding 1010 + 1010 = 10100 would overflow 4 bits
-	// and create carries that corrupt adjacent groups.
-	// Masking first ensures we only add the 2-bit counts (max value 2+2=4).
-	let n_masked_3333 = builder.band(n_step1, mask_3333);
-	let n_shr_2 = builder.shr(n_step1, 2);
-	let n_shr_2_masked = builder.band(n_shr_2, mask_3333);
-	let (n_step2, _carry) = builder.iadd(n_masked_3333, n_shr_2_masked);
+	// Step 2: Sum adjacent 2-bit groups into 4-bit groups with a single mask.
+	// Masking before adding is required (2-bit counts up to 2+2=4 fit in 4 bits, while adding
+	// unmasked 4-bit groups up to 10+10=20 would overflow). XORing with the masked low lanes
+	// isolates the complementary high lanes (`0xCCCC...`) for free before shifting them down.
+	let n_low2 = builder.band(n_step1, mask_3333);
+	let n_high2 = builder.shr(builder.bxor(n_step1, n_low2), 2);
+	let (n_step2, _carry) = builder.iadd(n_low2, n_high2);
 
-	// Step 3: Sum adjacent 4-bit groups into 8-bit groups
-	// n = (n + (n >> 4)) & 0x0F0F0F0F0F0F0F0F
-	// NOTE: Here we can safely add THEN mask (unlike Step 2)
-	// After Step 2, max value per 4-bit group is 4 (0100 binary)
-	// Adding 0100 + 0100 = 1000 (8) still fits in 4 bits, no overflow!
-	let n_shr_4 = builder.shr(n_step2, 4);
-	let (n_sum3, _carry) = builder.iadd(n_step2, n_shr_4);
+	// Step 3: Sum adjacent 4-bit groups into 8-bit groups:
+	// n = (n + (n >> 4)) & 0x0F0F_0F0F_0F0F_0F0F
+	// After Step 2 each 4-bit group is at most 4, so 4 + 4 = 8 fits in 4 bits without overflow.
+	let (n_sum3, _carry) = builder.iadd(n_step2, builder.shr(n_step2, 4));
 	let n_step3 = builder.band(n_sum3, mask_0f0f);
 
-	// Step 4: Sum adjacent 8-bit groups into 16-bit groups
-	// n = (n + (n >> 8)) & 0x00FF00FF00FF00FF
-	let n_shr_8 = builder.shr(n_step3, 8);
-	let (n_sum4, _carry) = builder.iadd(n_step3, n_shr_8);
-	let n_step4 = builder.band(n_sum4, mask_00ff);
+	// Steps 4-6: Fold the 8 byte-level counts (each in 0..=8) into the low byte.
+	// No intermediate masks are needed: each byte sum stays at most 16, 32, and 64 respectively,
+	// so no byte ever carries into the next.
+	let (n_sum4, _carry) = builder.iadd(n_step3, builder.shr(n_step3, 8));
+	let (n_sum5, _carry) = builder.iadd(n_sum4, builder.shr(n_sum4, 16));
+	let (n_sum6, _carry) = builder.iadd(n_sum5, builder.shr(n_sum5, 32));
 
-	// Step 5: Sum adjacent 16-bit groups into 32-bit groups
-	// n = (n + (n >> 16)) & 0x0000FFFF0000FFFF
-	let n_shr_16 = builder.shr(n_step4, 16);
-	let (n_sum5, _carry) = builder.iadd(n_step4, n_shr_16);
-	let n_step5 = builder.band(n_sum5, mask_0000ffff);
-
-	// Step 6: Sum adjacent 32-bit groups to get final 64-bit result
-	// n = (n + (n >> 32)) & 0x00000000FFFFFFFF
-	let n_shr_32 = builder.shr(n_step5, 32);
-	let (n_sum6, _carry) = builder.iadd(n_step5, n_shr_32);
-
-	// The final result is in the lower bits and represents the popcount (0-64)
-	clear_high_bits(builder, n_sum6, 32)
+	// The final count (0..=64) occupies bits 0..7; higher bytes hold partial sums.
+	clear_high_bits(builder, n_sum6, 57)
 }
 
 #[cfg(test)]
@@ -111,9 +99,21 @@ mod tests {
 	// The default seed is always 0 unless explicitly configured otherwise.
 	// See: https://docs.rs/proptest/latest/proptest/test_runner/struct.Config.html#structfield.rng_algorithm
 	use binius_core::word::Word;
+	use binius_frontend::CircuitStat;
 	use proptest::prelude::*;
 
 	use super::*;
+
+	#[test]
+	fn test_popcount_constraint_count() {
+		let (circuit, _, _) = build_popcount_circuit();
+		let stat = CircuitStat::collect(&circuit);
+
+		assert_eq!(stat.n_and_constraints, 9);
+		assert_eq!(stat.n_zero_constraints, 5);
+		assert_eq!(stat.n_imul_constraints, 0);
+		assert_eq!(stat.n_bmul_constraints, 0);
+	}
 
 	/// Helper function to build a test circuit with popcount
 	fn build_popcount_circuit() -> (binius_frontend::Circuit, Wire, Wire) {
@@ -138,6 +138,10 @@ mod tests {
 		circuit
 			.populate_wire_witness(&mut w)
 			.unwrap_or_else(|_| panic!("Popcount of 0x{:016x} should be {}", value, expected));
+		circuit
+			.constraint_system()
+			.verify(&w.into_value_vec())
+			.unwrap();
 	}
 
 	#[test]
