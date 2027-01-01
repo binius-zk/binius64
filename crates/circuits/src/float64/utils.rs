@@ -1,6 +1,8 @@
 // Copyright 2025 Irreducible Inc.
-use binius_core::Word;
+// Copyright 2027 The Binius Developers
 use binius_frontend::{CircuitBuilder, Wire};
+
+use crate::util::clear_high_bits;
 
 /// Simple view of a decoded binary64 payload.
 #[derive(Clone, Copy)]
@@ -27,12 +29,11 @@ pub fn one(b: &CircuitBuilder) -> Wire {
 	b.add_constant_64(1)
 }
 
-/// Extracts bit `i` from `x` as an MSB-bool (true = bit63 set, false = 0).
-///
-/// Returns `((x >> i) & 1) << 63`.
+/// Extracts bit `i` from `x` as an MSB-bool (MSB holds bit `i`; lower 63 bits are unspecified).
 #[inline]
 pub fn bit_msb01(b: &CircuitBuilder, x: Wire, i: u32) -> Wire {
-	b.shl(bit_lsb(b, x, i), 63)
+	debug_assert!(i < 64);
+	if i == 63 { x } else { b.shl(x, 63 - i) }
 }
 
 /// Moves MSB to LSB position zeroing all other bits.
@@ -54,7 +55,12 @@ pub fn isub(builder: &CircuitBuilder, a: Wire, b: Wire) -> Wire {
 ///
 /// Returns `(x >> i) & 1`.
 pub fn bit_lsb(b: &CircuitBuilder, x: Wire, i: u32) -> Wire {
-	b.band(b.shr(x, i), one(b))
+	debug_assert!(i < 64);
+	if i == 63 {
+		b.shr(x, 63)
+	} else {
+		b.shr(b.shl(x, 63 - i), 63)
+	}
 }
 
 /// Performs variable right shift with sticky bit tracking.
@@ -70,92 +76,46 @@ pub fn bit_lsb(b: &CircuitBuilder, x: Wire, i: u32) -> Wire {
 ///
 /// # Returns
 /// - First wire: The shifted value
-/// - Second wire: Sticky bit (all-1 mask if any bits were lost, all-0 otherwise)
+/// - Second wire: Sticky bit (`0` or `1` in LSB)
 pub fn var_shr_with_sticky(
 	b: &CircuitBuilder,
 	x: Wire,
 	d: Wire,
 	saturate_at_63: bool,
 ) -> (Wire, Wire) {
-	let c63 = b.add_constant_64(63);
-	let c64 = b.add_constant_64(64);
 	let d_eff = if saturate_at_63 {
+		let c63 = b.add_constant_64(63);
+		let c64 = b.add_constant_64(64);
 		let lt64 = b.icmp_ult(d, c64);
 		b.select(lt64, d, c63)
 	} else {
-		b.band(d, c63)
+		// Only bits 0..6 are inspected below, so wrapping mod 64 needs no explicit mask.
+		d
 	};
 
 	let mut v = x;
-	let mut sticky01 = zero(b); // 0/1 sticky
+	let mut all_lost: Option<Wire> = None;
 
-	// Stage 32 (bit 5)
-	{
-		let cond01 = bit_lsb(b, d_eff, 5);
-		let cond = bit_msb01(b, d_eff, 5);
-		let lost = b.band(v, b.add_constant_64((1u64 << 32) - 1));
-		let lost_ne0 = b.icmp_ne(lost, zero(b));
-		let lost_nz01 = msb_to_lsb01(b, lost_ne0);
-		sticky01 = b.bor(sticky01, b.band(lost_nz01, cond01));
-		let shifted = b.shr(v, 32);
-		v = b.select(cond, shifted, v);
-	}
-	// Stage 16 (bit 4)
-	{
-		let cond01 = bit_lsb(b, d_eff, 4);
-		let cond = bit_msb01(b, d_eff, 4);
-		let lost = b.band(v, b.add_constant_64((1u64 << 16) - 1));
-		let lost_ne0 = b.icmp_ne(lost, zero(b));
-		let lost_nz01 = msb_to_lsb01(b, lost_ne0);
-		sticky01 = b.bor(sticky01, b.band(lost_nz01, cond01));
-		let shifted = b.shr(v, 16);
-		v = b.select(cond, shifted, v);
-	}
-	// Stage 8 (bit 3)
-	{
-		let cond01 = bit_lsb(b, d_eff, 3);
-		let cond = bit_msb01(b, d_eff, 3);
-		let lost = b.band(v, b.add_constant_64((1u64 << 8) - 1));
-		let lost_ne0 = b.icmp_ne(lost, zero(b));
-		let lost_nz01 = msb_to_lsb01(b, lost_ne0);
-		sticky01 = b.bor(sticky01, b.band(lost_nz01, cond01));
-		let shifted = b.shr(v, 8);
-		v = b.select(cond, shifted, v);
-	}
-	// Stage 4 (bit 2)
-	{
-		let cond01 = bit_lsb(b, d_eff, 2);
-		let cond = bit_msb01(b, d_eff, 2);
-		let lost = b.band(v, b.add_constant_64((1u64 << 4) - 1));
-		let lost_ne0 = b.icmp_ne(lost, zero(b));
-		let lost_nz01 = msb_to_lsb01(b, lost_ne0);
-		sticky01 = b.bor(sticky01, b.band(lost_nz01, cond01));
-		let shifted = b.shr(v, 4);
-		v = b.select(cond, shifted, v);
-	}
-	// Stage 2 (bit 1)
-	{
-		let cond01 = bit_lsb(b, d_eff, 1);
-		let cond = bit_msb01(b, d_eff, 1);
-		let lost = b.band(v, b.add_constant_64((1u64 << 2) - 1));
-		let lost_ne0 = b.icmp_ne(lost, zero(b));
-		let lost_nz01 = msb_to_lsb01(b, lost_ne0);
-		sticky01 = b.bor(sticky01, b.band(lost_nz01, cond01));
-		let shifted = b.shr(v, 2);
-		v = b.select(cond, shifted, v);
-	}
-	// Stage 1 (bit 0)
-	{
-		let cond01 = bit_lsb(b, d_eff, 0);
-		let cond = bit_msb01(b, d_eff, 0);
-		let lost = b.band(v, b.add_constant_64(1));
-		let lost_ne0 = b.icmp_ne(lost, zero(b));
-		let lost_nz01 = msb_to_lsb01(b, lost_ne0);
-		sticky01 = b.bor(sticky01, b.band(lost_nz01, cond01));
-		let shifted = b.shr(v, 1);
-		v = b.select(cond, shifted, v);
+	// Stage s places its s discarded low bits into the disjoint bit slice [s, 2*s):
+	//   32 -> [32, 64), 16 -> [16, 32), 8 -> [8, 16), 4 -> [4, 8), 2 -> [2, 4), 1 -> [1, 2).
+	// Because the slices never overlap, XOR-accumulating (chunk & cond_mask) via `fax` preserves
+	// every shifted-out bit in one word for a single `icmp_ne(..., 0)` sticky check at the end.
+	for (s, bit) in [(32u32, 5u32), (16, 4), (8, 3), (4, 2), (2, 1), (1, 0)] {
+		let cond = bit_msb01(b, d_eff, bit);
+		let cond_mask = b.sar(cond, 63);
+		let chunk = if s == 32 {
+			b.shl(v, 32)
+		} else {
+			b.shr(b.shl(v, 64 - s), 64 - 2 * s)
+		};
+		all_lost = Some(
+			all_lost.map_or_else(|| b.band(chunk, cond_mask), |acc| b.fax(chunk, cond_mask, acc)),
+		);
+		v = b.select(cond, b.shr(v, s), v);
 	}
 
+	let all_lost = all_lost.expect("loop runs six stages");
+	let sticky01 = msb_to_lsb01(b, b.icmp_ne(all_lost, zero(b)));
 	(v, sticky01)
 }
 
@@ -171,95 +131,43 @@ pub fn var_shr_with_sticky(
 /// # Returns
 /// The left-shifted value `x << (d & 63)`
 pub fn var_shl(b: &CircuitBuilder, x: Wire, d: Wire) -> Wire {
-	let d_eff = b.band(d, b.add_constant_64(63));
+	// Only bits 0..6 of `d` are inspected, implementing `d & 63` without an explicit mask.
 	let mut v = x;
-
-	{
-		let cond = bit_msb01(b, d_eff, 5); // 32
-		let shifted = b.shl(v, 32);
-		v = b.select(cond, shifted, v);
+	for (s, bit) in [(32u32, 5u32), (16, 4), (8, 3), (4, 2), (2, 1), (1, 0)] {
+		let cond = bit_msb01(b, d, bit);
+		v = b.select(cond, b.shl(v, s), v);
 	}
-	{
-		let cond = bit_msb01(b, d_eff, 4); // 16
-		let shifted = b.shl(v, 16);
-		v = b.select(cond, shifted, v);
-	}
-	{
-		let cond = bit_msb01(b, d_eff, 3); // 8
-		let shifted = b.shl(v, 8);
-		v = b.select(cond, shifted, v);
-	}
-	{
-		let cond = bit_msb01(b, d_eff, 2); // 4
-		let shifted = b.shl(v, 4);
-		v = b.select(cond, shifted, v);
-	}
-	{
-		let cond = bit_msb01(b, d_eff, 1); // 2
-		let shifted = b.shl(v, 2);
-		v = b.select(cond, shifted, v);
-	}
-	{
-		let cond = bit_msb01(b, d_eff, 0); // 1
-		let shifted = b.shl(v, 1);
-		v = b.select(cond, shifted, v);
-	}
-
 	v
 }
 
-/// Count leading zeroes in `x`
+/// Count leading zeroes in `x` (returns a value in `0..=63`; returns `63` for `x == 0`).
 pub fn clz64(b: &CircuitBuilder, x: Wire) -> Wire {
-	let mut n = zero(b);
+	let z = zero(b);
 	let mut y = x;
+	let mut bits = [z; 6];
 
-	// step(32)
+	for (idx, (step, top_shift, bit_pos)) in [
+		(32u32, 32u32, 5u32),
+		(16, 48, 4),
+		(8, 56, 3),
+		(4, 60, 2),
+		(2, 62, 1),
+	]
+	.into_iter()
+	.enumerate()
 	{
-		let t = b.shr(y, 32);
-		let z = b.icmp_eq(t, zero(b));
-		let add32 = b.add_constant_64(32);
-		n = b.iadd(n, b.select(z, add32, zero(b))).0;
-		y = b.select(z, b.shl(y, 32), y);
+		let is_zero = b.icmp_eq(b.shr(y, top_shift), z);
+		bits[idx] = b.shl(msb_to_lsb01(b, is_zero), bit_pos);
+		y = b.select(is_zero, b.shl(y, step), y);
 	}
-	// step(16)
-	{
-		let t = b.shr(y, 48);
-		let z = b.icmp_eq(t, zero(b));
-		let add16 = b.add_constant_64(16);
-		n = b.iadd(n, b.select(z, add16, zero(b))).0;
-		y = b.select(z, b.shl(y, 16), y);
-	}
-	// step(8)
-	{
-		let t = b.shr(y, 56);
-		let z = b.icmp_eq(t, zero(b));
-		let add8 = b.add_constant_64(8);
-		n = b.iadd(n, b.select(z, add8, zero(b))).0;
-		y = b.select(z, b.shl(y, 8), y);
-	}
-	// step(4)
-	{
-		let t = b.shr(y, 60);
-		let z = b.icmp_eq(t, zero(b));
-		let add4 = b.add_constant_64(4);
-		n = b.iadd(n, b.select(z, add4, zero(b))).0;
-		y = b.select(z, b.shl(y, 4), y);
-	}
-	// step(2)
-	{
-		let t = b.shr(y, 62);
-		let z = b.icmp_eq(t, zero(b));
-		let add2 = b.add_constant_64(2);
-		n = b.iadd(n, b.select(z, add2, zero(b))).0;
-		y = b.select(z, b.shl(y, 2), y);
-	}
-	// step(1)
-	{
-		let t = b.shr(y, 63);
-		let z = b.icmp_eq(t, zero(b));
-		n = b.iadd(n, b.select(z, one(b), zero(b))).0;
-	}
-	n
+
+	// Final bit: MSB of `y` is zero iff `bnot(y)` has MSB set.
+	bits[5] = msb_to_lsb01(b, b.bnot(y));
+
+	// Each stage contributes a distinct bit position (5..=0), so XOR assembles the count.
+	bits.into_iter()
+		.reduce(|acc, bit| b.bxor(acc, bit))
+		.expect("six bit positions")
 }
 
 /// Build the 53-bit integer significand and effective exponent.
@@ -277,7 +185,8 @@ pub fn clz64(b: &CircuitBuilder, x: Wire) -> Wire {
 /// - `(sig53, exp_eff)`: 53-bit significand and effective exponent
 pub fn fp64_sig53_and_exp(b: &CircuitBuilder, p: &Fp64Parts) -> (Wire, Wire) {
 	let one52 = b.add_constant_64(1u64 << 52);
-	let sig_norm = b.bor(one52, p.frac);
+	// `p.frac` occupies bits 0..52, disjoint from `1 << 52`.
+	let sig_norm = b.bxor(one52, p.frac);
 	let sig = b.select(p.is_norm, sig_norm, p.frac);
 	let exp_eff = b.select(p.is_norm, p.exp, one(b)); // subnormals use exp=1
 	(sig, exp_eff)
@@ -299,7 +208,8 @@ pub fn shr128_to_u64_const(b: &CircuitBuilder, hi: Wire, lo: Wire, s: u32) -> Wi
 	debug_assert!(s > 0 && s < 64);
 	let lo_part = b.shr(lo, s);
 	let hi_part = b.shl(hi, 64 - s);
-	b.bor(lo_part, hi_part)
+	// `lo_part` occupies bits 0..(64 - s) and `hi_part` occupies bits (64 - s)..64.
+	b.bxor(lo_part, hi_part)
 }
 
 /// Extract sticky bit from the k least-significant bits of a value.
@@ -316,8 +226,10 @@ pub fn shr128_to_u64_const(b: &CircuitBuilder, hi: Wire, lo: Wire, s: u32) -> Wi
 #[inline]
 pub fn sticky_from_low_k(b: &CircuitBuilder, lo: Wire, k: u32) -> Wire {
 	debug_assert!(k < 64);
-	let mask = b.add_constant_64((1u64 << k) - 1);
-	let ne0 = b.icmp_ne(b.band(lo, mask), zero(b));
+	if k == 0 {
+		return zero(b);
+	}
+	let ne0 = b.icmp_ne(b.shl(lo, 64 - k), zero(b));
 	msb_to_lsb01(b, ne0)
 }
 
@@ -328,7 +240,7 @@ pub fn sticky_from_low_k(b: &CircuitBuilder, lo: Wire, k: u32) -> Wire {
 ///
 /// Output:
 /// - `Fp64Parts` with fields:
-///   - `sign`: MSB-bool of sign bit (i.e., `x & (1<<63)`, either 0 or 0x8000..)
+///   - `sign`: MSB-bool of sign bit (bit 63 of `x`)
 ///   - `exp = (x >> 52) & 0x7FF`
 ///   - `frac = x & ((1<<52)-1)`
 ///   - `is_nan`: exp==0x7FF && frac!=0
@@ -340,21 +252,21 @@ pub fn sticky_from_low_k(b: &CircuitBuilder, lo: Wire, k: u32) -> Wire {
 /// All booleans are in MSB-bool format.
 pub fn fp64_unpack(b: &CircuitBuilder, x: Wire) -> Fp64Parts {
 	let exp_m = b.add_constant_64(0x7FF);
-	let frac_m = b.add_constant_64((1u64 << 52) - 1);
 
 	let sign = x;
-	let exp = b.band(b.shr(x, 52), exp_m);
-	let frac = b.band(x, frac_m);
+	let exp = b.shr(b.shl(x, 1), 53);
+	let frac = clear_high_bits(b, x, 12);
 
 	let exp_is_max = b.icmp_eq(exp, exp_m); // MSB-bool
 	let exp_is_zero = b.icmp_eq(exp, zero(b)); // MSB-bool
 	let frac_is_zero = b.icmp_eq(frac, zero(b)); // MSB-bool
 
-	let is_nan = b.band(exp_is_max, b.bnot(frac_is_zero));
 	let is_inf = b.band(exp_is_max, frac_is_zero);
+	let is_nan = b.bxor(exp_is_max, is_inf);
 	let is_zero = b.band(exp_is_zero, frac_is_zero);
-	let is_sub = b.band(exp_is_zero, b.bnot(frac_is_zero));
-	let is_norm = b.bnot(b.bor(exp_is_max, exp_is_zero));
+	let is_sub = b.bxor(exp_is_zero, is_zero);
+	// `exp_is_max` (0x7FF) and `exp_is_zero` (0) are mutually exclusive, so XOR matches OR.
+	let is_norm = b.bnot(b.bxor(exp_is_max, exp_is_zero));
 
 	Fp64Parts {
 		sign,
@@ -384,12 +296,12 @@ pub fn fp64_underflow_shift(
 
 	let exp_lt_1 = b.icmp_ult(res_exp, c1);
 	let k = isub(b, c1, res_exp); // 1 - exp
-	let k_use = b.select(exp_lt_1, k, zero(b));
 
-	let (mut sig_u, st) = var_shr_with_sticky(b, res_sig, k_use, true);
-	// (sig_u & ~1) | (sig_u & 1) | (st & 1) == sig_u | (st & 1): the sticky fold
-	// only ever sets bit 0, so clearing it first is dead work.
-	sig_u = b.bor(sig_u, b.band(st, c1));
+	// `sig_u` is selected only when `exp_lt_1` holds, so `k` can feed the saturating shifter
+	// directly without a guard select.
+	let (mut sig_u, st) = var_shr_with_sticky(b, res_sig, k, true);
+	// `st` is already 0/1 in bit 0, so folding sticky only ever sets bit 0.
+	sig_u = b.bor(sig_u, st);
 
 	let sig_round_base = b.select(exp_lt_1, sig_u, res_sig);
 	let exp_round_base = b.select(exp_lt_1, c1, res_exp);
@@ -411,9 +323,9 @@ pub fn fp64_underflow_shift(
 ///   - If mant overflowed to 54 bits, we shift right 1 and increment exponent.
 pub fn fp64_round_rne(b: &CircuitBuilder, sig_base: Wire, exp_base: Wire) -> (Wire, Wire, Wire) {
 	let lsb = bit_lsb(b, sig_base, 11);
-	let g: Wire = bit_lsb(b, sig_base, 10);
+	let g = bit_lsb(b, sig_base, 10);
 	let r = bit_lsb(b, sig_base, 9);
-	let s = b.band(sig_base, one(b));
+	let s = bit_lsb(b, sig_base, 0);
 	let r_or_s = b.bor(r, s);
 	let tie_or_gt = b.bor(r_or_s, lsb);
 	let round_up01 = b.band(g, tie_or_gt); // 0/1
@@ -432,8 +344,9 @@ pub fn fp64_round_rne(b: &CircuitBuilder, sig_base: Wire, exp_base: Wire) -> (Wi
 /// Pack finite (normal / subnormal) and apply overflow-to-Inf if needed.
 ///
 /// Input:
-/// - `sign` (0/1), `mant_final_53`, `exp_after_round`
-/// - `stayed_sub_mask`: all-1 iff we are in subnormal regime **and** there was no mantissa overflow
+/// - `sign` (MSB-bool), `mant_final_53`, `exp_after_round`
+/// - `stayed_sub_mask`: MSB-bool, true iff we are in subnormal regime **and** there was no mantissa
+///   overflow
 ///
 /// Output:
 /// - `finite_or_inf`: packed 64-bit result (finite or +/−Inf on overflow)
@@ -444,15 +357,16 @@ pub fn fp64_pack_finite_or_inf(
 	exp_after_round: Wire,
 	stayed_sub_mask: Wire,
 ) -> Wire {
-	let frac_m = b.add_constant_64((1u64 << 52) - 1);
 	let exp_2047 = b.add_constant_64(0x7FF);
 
-	let frac = b.band(mant_final_53, frac_m);
-	let sign = b.band(sign, b.add_constant(Word::MSB_ONE));
-	let packed_sub = b.bor(sign, frac);
+	let frac = clear_high_bits(b, mant_final_53, 12);
+	let sign = b.shl(b.shr(sign, 63), 63);
+	let packed_sub = b.bxor(sign, frac);
 
+	// Whenever `!overflow_to_inf`, `exp_after_round < 0x7FF` fits in 11 bits, so `sign` (bit 63),
+	// `exp_sh` (bits 52..63), and `frac` (bits 0..52) are pairwise disjoint.
 	let exp_sh = b.shl(exp_after_round, 52);
-	let packed_norm = b.bor(b.bor(sign, exp_sh), frac);
+	let packed_norm = b.bxor(b.bxor(sign, exp_sh), frac);
 
 	let finite_packed = b.select(stayed_sub_mask, packed_sub, packed_norm);
 
@@ -463,7 +377,7 @@ pub fn fp64_pack_finite_or_inf(
 	// overflow_to_inf when exp_after_round >= 2047
 	let overflow_to_inf = b.icmp_ule(exp_2047, exp_after_round);
 	let inf_payload = b.shl(exp_2047, 52);
-	let packed_inf = b.bor(sign, inf_payload);
+	let packed_inf = b.bxor(sign, inf_payload);
 
 	b.select(overflow_to_inf, packed_inf, finite_or_zero)
 }
@@ -471,9 +385,58 @@ pub fn fp64_pack_finite_or_inf(
 #[cfg(test)]
 pub mod tests {
 	use binius_core::word::Word;
+	use binius_frontend::CircuitStat;
 	use proptest::bool;
 
 	use super::*;
+
+	#[test]
+	fn test_float64_constraint_counts() {
+		let collect = |build: fn(&CircuitBuilder)| -> CircuitStat {
+			let b = CircuitBuilder::new();
+			build(&b);
+			CircuitStat::collect(&b.build())
+		};
+
+		let add_stat = collect(|b| {
+			let (x, y, out) = (b.add_inout(), b.add_inout(), b.add_inout());
+			b.assert_eq("out", crate::float64::add::float64_add(b, x, y), out);
+		});
+		assert_eq!(add_stat.n_and_constraints, 61);
+		assert_eq!(add_stat.n_bmul_constraints, 51);
+		assert_eq!(add_stat.n_imul_constraints, 0);
+
+		let mul_stat = collect(|b| {
+			let (x, y, out) = (b.add_inout(), b.add_inout(), b.add_inout());
+			b.assert_eq("out", crate::float64::mul::float64_mul(b, x, y), out);
+		});
+		assert_eq!(mul_stat.n_and_constraints, 38);
+		assert_eq!(mul_stat.n_bmul_constraints, 21);
+		assert_eq!(mul_stat.n_imul_constraints, 1);
+
+		let clz_stat = collect(|b| {
+			let (x, out) = (b.add_inout(), b.add_inout());
+			b.assert_eq("out", clz64(b, x), out);
+		});
+		assert_eq!(clz_stat.n_and_constraints, 5);
+		assert_eq!(clz_stat.n_bmul_constraints, 5);
+
+		let shr_stat = collect(|b| {
+			let (x, d, o1, o2) = (b.add_inout(), b.add_inout(), b.add_inout(), b.add_inout());
+			let (v, s) = var_shr_with_sticky(b, x, d, true);
+			b.assert_eq("v", v, o1);
+			b.assert_eq("s", s, o2);
+		});
+		assert_eq!(shr_stat.n_and_constraints, 8);
+		assert_eq!(shr_stat.n_bmul_constraints, 7);
+
+		let shl_stat = collect(|b| {
+			let (x, d, out) = (b.add_inout(), b.add_inout(), b.add_inout());
+			b.assert_eq("out", var_shl(b, x, d), out);
+		});
+		assert_eq!(shl_stat.n_and_constraints, 0);
+		assert_eq!(shl_stat.n_bmul_constraints, 6);
+	}
 
 	// Reference implementations for testing (shared between add.rs and utils.rs tests)
 	pub struct Fp64UnpackResult {
@@ -646,6 +609,7 @@ pub mod tests {
 		let circuit = builder.build();
 
 		let test_cases = [
+			(0x0000000000000000u64, 63), // Zero input saturates at 63
 			(0x8000000000000000u64, 0),  // Top bit set
 			(0x4000000000000000u64, 1),  // Second bit set
 			(0x0000000000000001u64, 63), // Only bottom bit set
@@ -709,10 +673,13 @@ pub mod tests {
 		let circuit = builder.build();
 
 		let test_cases = [
-			(8, 1, 4, 0),      // 8 >> 1 = 4, no bits lost
-			(7, 1, 3, 1),      // 7 >> 1 = 3, bit lost (sticky = 1)
-			(0xFF, 4, 0xF, 1), // 0xFF >> 4 = 0xF, bits lost
-			(0xF0, 4, 0xF, 0), // 0xF0 >> 4 = 0xF, no bits lost
+			(8, 1, 4, 0),                            // 8 >> 1 = 4, no bits lost
+			(7, 1, 3, 1),                            // 7 >> 1 = 3, bit lost (sticky = 1)
+			(0xFF, 4, 0xF, 1),                       // 0xFF >> 4 = 0xF, bits lost
+			(0xF0, 4, 0xF, 0),                       // 0xF0 >> 4 = 0xF, no bits lost
+			(0x8000_0000_0000_0000, 63, 1, 0),       // Max shift, only MSB survives
+			(0x8000_0000_0000_0001, 63, 1, 1),       // Max shift, bit 0 lost -> sticky = 1
+			(0xFFFF_FFFF_FFFF_FFFF, 0, u64::MAX, 0), // Zero shift, no bits lost
 		];
 
 		for (val, shift_amt, expected_result, expected_sticky_val) in test_cases {
@@ -809,14 +776,15 @@ pub mod tests {
 	fn test_sticky_from_low_k() {
 		let test_cases = [
 			// (value, k, expected)
-			(0x0000000000000000u64, 4, 0), // No bits set
-			(0x0000000000000001u64, 1, 1), // Bit 0 set
-			(0x0000000000000002u64, 1, 0), // Bit 0 not set, but bit 1 is
-			(0x0000000000000002u64, 2, 1), // Bit 1 set in 2 LSBs
-			(0x000000000000000Fu64, 4, 1), // All 4 LSBs set
-			(0x0000000000000010u64, 4, 0), // Bit 4 set, but not in 4 LSBs
-			(0x00000000000000FFu64, 8, 1), // All 8 LSBs set
-			(0x0000000000000100u64, 8, 0), // Bit 8 set, but not in 8 LSBs
+			(0xFFFF_FFFF_FFFF_FFFFu64, 0, 0), // k = 0 checks no bits
+			(0x0000000000000000u64, 4, 0),    // No bits set
+			(0x0000000000000001u64, 1, 1),    // Bit 0 set
+			(0x0000000000000002u64, 1, 0),    // Bit 0 not set, but bit 1 is
+			(0x0000000000000002u64, 2, 1),    // Bit 1 set in 2 LSBs
+			(0x000000000000000Fu64, 4, 1),    // All 4 LSBs set
+			(0x0000000000000010u64, 4, 0),    // Bit 4 set, but not in 4 LSBs
+			(0x00000000000000FFu64, 8, 1),    // All 8 LSBs set
+			(0x0000000000000100u64, 8, 0),    // Bit 8 set, but not in 8 LSBs
 		];
 
 		for (value, k, expected_val) in test_cases {
@@ -968,9 +936,14 @@ pub mod tests {
 			let expected_exp = builder.add_inout();
 			let expected_overflow = builder.add_inout();
 
+			let bool_mask = builder.add_constant(Word::MSB_ONE);
 			builder.assert_eq("mant_final_53", mant_final_53, expected_mant);
 			builder.assert_eq("exp_after_round", exp_after_round, expected_exp);
-			builder.assert_eq("mant_overflow_mask", mant_overflow_mask, expected_overflow);
+			builder.assert_eq(
+				"mant_overflow_mask",
+				builder.band(mant_overflow_mask, bool_mask),
+				expected_overflow,
+			);
 
 			let circuit = builder.build();
 			let mut w = circuit.new_witness_filler();
