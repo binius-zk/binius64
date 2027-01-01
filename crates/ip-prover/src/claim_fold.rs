@@ -2,9 +2,12 @@
 
 //! Proving a fold of evaluation claims on one sparse tensor.
 
-use binius_field::{Field, PackedField};
+use binius_alloc::Allocator;
+use binius_compute::Compute;
+use binius_compute_fast::FastCompute;
+use binius_field::{BinaryField, Field, PackedField};
 use binius_ip::MultilinearEvalClaim;
-use binius_math::multilinear::eq::{eq_ind_partial_eval, eq_ind_partial_eval_scalars};
+use binius_math::multilinear::eq::eq_ind_partial_eval_scalars;
 
 use crate::{
 	channel::IPProverChannel,
@@ -80,14 +83,17 @@ pub type TensorEntry<F> = (usize, F);
 /// # Panics
 ///
 /// Panics if no claim is given, or if the claims disagree about the axis widths.
-pub fn prove<F, P>(
+pub fn prove<F, P, A>(
 	entries: &[TensorEntry<F>],
 	claims: &[AxisClaim<F>],
 	channel: &mut impl IPProverChannel<F>,
+	compute: &FastCompute<P, A>,
 ) -> AxisClaim<F>
 where
-	F: Field,
+	F: BinaryField,
 	P: PackedField<Scalar = F>,
+	A: Allocator,
+	A::Vec<P>: Sync,
 {
 	let first = claims
 		.first()
@@ -102,11 +108,15 @@ where
 	//
 	// The weight is an equality indicator over every axis at once, which factorizes across them.
 	// Holding it as one factor per axis is what keeps it off the product of their lengths.
+	let factor_futures = claims
+		.iter()
+		.flat_map(|claim| claim.point.iter().map(|run| compute.tensor_expand(run)))
+		.collect();
+	let mut factors = compute.exec(compute.join_all(factor_futures)).into_iter();
+	let n_axes = axes.len();
 	let weights = claims
 		.iter()
-		.map(|claim| {
-			FactoredMultilinear::new(claim.point.iter().map(|run| eq_ind_partial_eval::<P>(run)))
-		})
+		.map(|_| FactoredMultilinear::new(factors.by_ref().take(n_axes)))
 		.collect::<Vec<_>>();
 	let sums = claims.iter().map(|claim| claim.value).collect::<Vec<_>>();
 
@@ -197,7 +207,8 @@ mod tests {
 		claims: &[AxisClaim<F>],
 	) -> Result<AxisClaim<F>, binius_ip::sumcheck::Error> {
 		let mut transcript = ProverTranscript::new(StdChallenger::default());
-		prove::<F, P>(entries, claims, &mut transcript);
+		let compute = FastCompute::<P>::new();
+		prove::<F, P, _>(entries, claims, &mut transcript, &compute);
 
 		let mut verifier = transcript.into_verifier();
 		let reduced =
