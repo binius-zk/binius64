@@ -9,8 +9,9 @@
 //!   compatible with `binius-ip-prover` batching and decorators. Each round executes one
 //!   [`Compute::fold_pair_map_reduce`] and one [`Compute::exec`]. [`MleCheckProver::fold`] only
 //!   records the challenge; the next `execute` applies it inside the fused round op, and `finish`
-//!   applies the final challenge via [`Compute::fold_highest_var`] and [`Compute::to_host`].
-//!   Equality-indicator weighting is delegated to the backend via `eq_point`.
+//!   applies any pending final challenge via [`Compute::fold_highest_var`] before downloading via
+//!   [`Compute::to_host`] (or downloads directly when `n_vars == 0`). Equality-indicator weighting
+//!   is delegated to the backend via `eq_point`.
 //! - [`prove`]: standalone plain sumcheck driver generic over [`Compute`], binding the highest
 //!   variable first to match `binius_ip::sumcheck::verify`.
 
@@ -40,7 +41,12 @@ pub struct ComputeMleCheckProver<'a, F: BinaryField, C: Compute<F>> {
 }
 
 impl<'a, F: BinaryField, C: Compute<F>> ComputeMleCheckProver<'a, F, C> {
-	/// Creates a prover for `claims` at `point`. Every column must have `point.len()` variables.
+	/// Creates a prover for `claims` at `point`.
+	///
+	/// # Preconditions
+	///
+	/// * `cols` must be non-empty.
+	/// * Every column in `cols` must have `point.len()` variables (length `2^point.len()`).
 	pub fn new(
 		compute: &'a C,
 		cols: Vec<Column<C::FieldVec, C::FieldSlice<'a>>>,
@@ -104,8 +110,8 @@ impl<F: BinaryField, C: Compute<F>> MleCheckProver<F> for ComputeMleCheckProver<
 	}
 
 	fn finish(self) -> Vec<F> {
-		let r = self.challenge.expect("finish called before any fold");
-		read_folded(self.compute, self.cols, r)
+		assert_eq!(self.n_vars, 0, "finish called before every variable was folded");
+		read_evals(self.compute, self.cols, self.challenge)
 	}
 
 	fn eval_point(&self) -> &[F] {
@@ -166,28 +172,32 @@ where
 		challenges.push(r);
 	}
 
-	let finals = read_folded(compute, cols, *challenges.last().expect("n_vars > 0"));
+	let finals = read_evals(compute, cols, Some(*challenges.last().expect("n_vars > 0")));
 	(challenges, finals)
 }
 
-/// Folds `cols` by `r` and reads their (constant) values, in one `exec`.
-fn read_folded<'s, F: BinaryField, C: Compute<F>>(
+/// Folds `cols` by `r` (when `Some`) and reads their constant values, in one `exec`.
+fn read_evals<'s, F: BinaryField, C: Compute<F>>(
 	compute: &'s C,
 	cols: Vec<Column<C::FieldVec, C::FieldSlice<'s>>>,
-	r: F,
+	r: Option<F>,
 ) -> Vec<F> {
 	let reads = cols
 		.into_iter()
-		.map(|col| {
-			compute.then(compute.fold_highest_var(col, r), |folded| {
+		.map(|col| match r {
+			Some(r) => compute.then(compute.fold_highest_var(col, r), |folded| {
 				compute.to_host(Column::Owned(folded))
-			})
+			}),
+			None => compute.to_host(col),
 		})
 		.collect();
 	compute
 		.exec(compute.join_all(reads))
 		.into_iter()
-		.map(|col| col[0])
+		.map(|col| {
+			assert_eq!(col.len(), 1, "finished column must have length 1");
+			col[0]
+		})
 		.collect()
 }
 
@@ -479,8 +489,11 @@ mod tests {
 	/// Single-prover transcript-equality checks on one backend.
 	fn check_single<C: Compute<F>>(c: &C) {
 		let alloc = GlobalAllocator;
-		// Includes sizes below the packing width, and a single variable with a lent column.
+		// Includes n = 0, sizes below the packing width, and a single variable with a lent column.
 		for (n, evals, lent) in [
+			(0, false, false),
+			(0, true, false),
+			(0, true, true),
 			(1, true, true),
 			(2, false, false),
 			(3, true, true),
@@ -541,13 +554,27 @@ mod tests {
 
 	fn check_batched<C: Compute<F>>(c: &C) {
 		let alloc = GlobalAllocator;
-		let (l, r) = (inst(9, 1), inst(7, 2));
-		let (lb, rb) = (bufs(&l), bufs(&r));
-		let want =
-			batched(real(&alloc, &lb, &l, false, false), real_evals(&alloc, &rb, &r), &l, &r);
-		assert_eq!(batched(hal(c, None, &l, false), hal_evals(c, &r), &l, &r), want, "hal + hal");
-		assert_eq!(batched(hal(c, None, &l, false), real_evals(&alloc, &rb, &r), &l, &r), want);
-		assert_eq!(batched(real(&alloc, &lb, &l, false, false), hal_evals(c, &r), &l, &r), want);
+		for (nl, nr) in [(9, 7), (5, 0), (0, 0)] {
+			let (l, r) = (inst(nl, 1), inst(nr, 2));
+			let (lb, rb) = (bufs(&l), bufs(&r));
+			let want =
+				batched(real(&alloc, &lb, &l, false, false), real_evals(&alloc, &rb, &r), &l, &r);
+			assert_eq!(
+				batched(hal(c, None, &l, false), hal_evals(c, &r), &l, &r),
+				want,
+				"hal + hal ({nl}, {nr})"
+			);
+			assert_eq!(
+				batched(hal(c, None, &l, false), real_evals(&alloc, &rb, &r), &l, &r),
+				want,
+				"hal + real ({nl}, {nr})"
+			);
+			assert_eq!(
+				batched(real(&alloc, &lb, &l, false, false), hal_evals(c, &r), &l, &r),
+				want,
+				"real + hal ({nl}, {nr})"
+			);
+		}
 	}
 
 	#[test]
@@ -585,5 +612,28 @@ mod tests {
 		// Uploads: the lent column and the two owned ones, once.
 		assert_eq!(s.h2d_elems, 3 << n);
 		assert_eq!(s.d2h_elems, n * slots + cols, "{s:?}");
+	}
+
+	/// Zero-variable prover: no rounds, no launches, one `exec` downloading the constant columns.
+	#[test]
+	fn mlecheck_zero_vars_fake_device_counts() {
+		let cols = 3;
+		let device = FakeDeviceCompute::<F>::default();
+		let i = inst(0, 0);
+		let lent = device.copy_field_from_host(&i.cols[2]);
+		run(hal(&device, Some(&lent), &i, true), false);
+		let s = device.stats();
+		assert_eq!(s.execs, 1);
+		assert_eq!(s.launches, 0);
+		assert_eq!(s.hidden_syncs, 0);
+		assert_eq!(s.h2d_elems, cols);
+		assert_eq!(s.d2h_elems, cols);
+		assert_eq!(
+			s.per_exec,
+			vec![ExecStats {
+				launches: 0,
+				hidden_syncs: 0
+			}]
+		);
 	}
 }

@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 binius-alloc = { path = "../alloc" }
+binius-compute = { path = "../compute" }
 binius-compute-fast = { path = "../compute-fast" }
 binius-core = { path = "../core" }
 binius-field = { path = "../field" }
@@ -37,6 +38,7 @@ rand.workspace = true
 [dev-dependencies]
 assert_matches.workspace = true
 binius-circuits = { path = "../circuits" }
+binius-compute = { path = "../compute", features = ["test-utils"] }
 binius-frontend = { path = "../frontend" }
 binius-math = { path = "../math", features = ["test-utils"] }
 criterion.workspace = true
