@@ -1,30 +1,30 @@
 ethsign circuit
 --
 Gates & Instructions
-├─ Number of gates: 213,293
-└─ Number of evaluation instructions: 227,843
+├─ Number of gates: 213,233
+└─ Number of evaluation instructions: 227,783
 
 Constraints
 ├─ ZERO constraints: 20,958 used (64.0% of 2^15)
 │  [▓▓▓▓▓▓░░░░] spare: 11,810
-├─ AND constraints: 113,608 used (86.7% of 2^17)
-│  [▓▓▓▓▓▓▓▓░░] spare: 17,464
+├─ AND constraints: 113,572 used (86.6% of 2^17)
+│  [▓▓▓▓▓▓▓▓░░] spare: 17,500
 ├─ IMUL constraints: 20,538 used (62.7% of 2^15)
 │  [▓▓▓▓▓▓░░░░] spare: 12,230
 ├─ BMUL constraints: 23,874 used (72.9% of 2^15)
 │  [▓▓▓▓▓▓▓░░░] spare: 8,894
-└─ Distinct value indices: 384,823
-   ├─ Distinct shifted value indices: 196,250
-   └─ Distinct unshifted value indices: 188,573
+└─ Distinct value indices: 384,750
+   ├─ Distinct shifted value indices: 196,214
+   └─ Distinct unshifted value indices: 188,536
 
 Value Vector
-├─ Public Section: 114 (not committed)
-│  ├─ Constants: 85
+├─ Public Section: 113 (not committed)
+│  ├─ Constants: 84
 │  └─ Inout: 29
-├─ Private Section: 188,468
+├─ Private Section: 188,432
 │  ├─ Witness: 0
-│  └─ Internal: 188,468
-├─ Committed Trace: 188,468 used (71.9% of 2^18)
-│  [▓▓▓▓▓▓▓░░░] spare: 73,676
+│  └─ Internal: 188,432
+├─ Committed Trace: 188,432 used (71.9% of 2^18)
+│  [▓▓▓▓▓▓▓░░░] spare: 73,712
 └─ Scratch (uncommitted): 256 (peak live: 256)
 
