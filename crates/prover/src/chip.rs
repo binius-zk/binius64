@@ -222,7 +222,7 @@ impl ChipIOPProver {
 		// Fold the committed witness over the instance axis at the shared point.
 		let folded_witness = {
 			let _scope = tracing::debug_span!("Fold instances").entered();
-			FoldedWitness::<B128, _>::fold_instances(table, &r_rho, alloc)
+			FoldedWitness::<B128, _>::fold_instances(table, &r_rho, compute)
 		};
 
 		// The public segment is the shared constants alone: the inout values are committed, so

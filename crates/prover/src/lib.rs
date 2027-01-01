@@ -60,3 +60,18 @@ pub use error::*;
 pub use main_chip::MainIOPProver;
 pub use protocols::shift::KeyCollection;
 pub use prove::{IOPProver, Prover, build_key_collections};
+
+/// Expands the equality-indicator tensor at `point` on `compute` and downloads it to the host.
+pub(crate) fn tensor_expand_to_host<F, P, A>(
+	compute: &binius_compute_fast::FastCompute<P, A>,
+	point: &[F],
+) -> Vec<F>
+where
+	F: binius_field::BinaryField,
+	P: binius_field::PackedField<Scalar = F>,
+	A: binius_alloc::Allocator,
+{
+	use binius_compute::{Column, Compute};
+
+	compute.exec(compute.then(compute.tensor_expand(point), |v| compute.to_host(Column::Owned(v))))
+}

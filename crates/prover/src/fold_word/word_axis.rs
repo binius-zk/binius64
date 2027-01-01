@@ -5,16 +5,18 @@
 
 use std::iter;
 
+use binius_alloc::Allocator;
+use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
-use binius_field::{BinaryField, PackedBinaryField64x1b};
-use binius_math::{
-	FieldBuffer,
-	multilinear::eq::{eq_ind_partial_eval, eq_ind_partial_eval_scalars},
-};
+use binius_field::{BinaryField, PackedBinaryField64x1b, PackedField};
+use binius_math::multilinear::eq::eq_ind_partial_eval_scalars;
 use binius_utils::rayon::prelude::*;
 
 use super::{CHUNK_SIZE, FoldedWord, LOG_CHUNK_SIZE};
-use crate::bit_matrix::{ColumnSums, RowFoldTables, WEIGHTS_PER_TABLE};
+use crate::{
+	bit_matrix::{ColumnSums, RowFoldTables, WEIGHTS_PER_TABLE},
+	tensor_expand_to_host,
+};
 
 /// Minimum chunks one parallel task folds along the word axis.
 ///
@@ -47,7 +49,7 @@ pub struct WordAxisFolder<F: BinaryField> {
 	/// Each such word is weighted by prefix-expansion entry `t` of that group.
 	lookups: RowFoldTables<F, { Word::BYTES }>,
 	/// One weight per chunk of `CHUNK_SIZE` words, from the suffix expansion.
-	suffix_weights: FieldBuffer<F>,
+	suffix_weights: Vec<F>,
 	/// Base-2 log of the word axis's length, which every folded list fits in.
 	///
 	/// This is the point's own width, stored rather than the length it stands for.
@@ -60,7 +62,10 @@ impl<F: BinaryField> WordAxisFolder<F> {
 	///
 	/// Each later fold takes a list of at most `2^point.len()` words, folded against
 	/// this point.
-	pub fn new(point: &[F]) -> Self {
+	pub fn new<P: PackedField<Scalar = F>, A: Allocator>(
+		point: &[F],
+		compute: &FastCompute<P, A>,
+	) -> Self {
 		// The point splits into a prefix indexing words within a chunk and a suffix indexing
 		// chunks.
 		let prefix_len = point.len().min(LOG_CHUNK_SIZE);
@@ -75,7 +80,7 @@ impl<F: BinaryField> WordAxisFolder<F> {
 		let lookups = RowFoldTables::new(&prefix_expansion);
 
 		// One weight per chunk of CHUNK_SIZE words, from the suffix.
-		let suffix_weights = eq_ind_partial_eval::<F>(suffix);
+		let suffix_weights = tensor_expand_to_host(compute, suffix);
 
 		Self {
 			lookups,
@@ -113,7 +118,7 @@ impl<F: BinaryField> WordAxisFolder<F> {
 
 		// Accumulate each chunk's contribution, scaled by that chunk's suffix weight. Weights past
 		// the list's end pair with absent rows, so the zip drops them.
-		for (chunk, &suffix_weight) in iter::zip(chunks, self.suffix_weights.as_ref()) {
+		for (chunk, &suffix_weight) in iter::zip(chunks, &self.suffix_weights) {
 			self.accumulate_chunk(chunk, suffix_weight, &mut folded);
 		}
 
@@ -151,7 +156,7 @@ impl<F: BinaryField> WordAxisFolder<F> {
 		// An identity would zero one accumulator per chunk, then add all 64 elements of it.
 		let mut folded = chunks
 			.par_iter()
-			.zip(self.suffix_weights.as_ref().par_iter())
+			.zip(self.suffix_weights.par_iter())
 			// One item is one chunk of 64 words, so the floor needs no conversion.
 			.with_min_len(MIN_CHUNKS_PER_TASK)
 			.fold(
@@ -210,7 +215,7 @@ impl<F: BinaryField> WordAxisFolder<F> {
 		// Rows past the list's end read as zero, which contributes nothing to any bit position.
 		let mut chunk = [Word::ZERO; CHUNK_SIZE];
 		chunk[..tail.len()].copy_from_slice(tail);
-		self.accumulate_chunk(&chunk, self.suffix_weights.get(n_whole_chunks), folded);
+		self.accumulate_chunk(&chunk, self.suffix_weights[n_whole_chunks], folded);
 	}
 }
 
@@ -263,8 +268,9 @@ mod tests {
 			let mut rng = StdRng::seed_from_u64(seed ^ 2);
 			let point = random_scalars::<B128>(&mut rng, log2_ceil_usize(words.len()));
 
+			let compute = FastCompute::<B128>::new();
 			prop_assert_eq!(
-				WordAxisFolder::new(&point).fold_par(&words),
+				WordAxisFolder::new(&point, &compute).fold_par(&words),
 				reference_fold_word_axis(&words, &point),
 			);
 		}
@@ -277,7 +283,8 @@ mod tests {
 			let mut rng = StdRng::seed_from_u64(seed ^ 3);
 			let point = random_scalars::<B128>(&mut rng, log2_ceil_usize(words.len()));
 
-			let folder = WordAxisFolder::new(&point);
+			let compute = FastCompute::<B128>::new();
+			let folder = WordAxisFolder::new(&point, &compute);
 			prop_assert_eq!(folder.fold_par(&words), folder.fold(&words));
 		}
 
@@ -297,8 +304,9 @@ mod tests {
 			padded.resize(1 << log_rows, Word::ZERO);
 			let expected = reference_fold_word_axis(&padded, &point);
 
-			prop_assert_eq!(WordAxisFolder::new(&point).fold(&words), expected);
-			prop_assert_eq!(WordAxisFolder::new(&point).fold_par(&words), expected);
+			let compute = FastCompute::<B128>::new();
+			prop_assert_eq!(WordAxisFolder::new(&point, &compute).fold(&words), expected);
+			prop_assert_eq!(WordAxisFolder::new(&point, &compute).fold_par(&words), expected);
 		}
 	}
 }

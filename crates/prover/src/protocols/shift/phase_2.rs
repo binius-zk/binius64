@@ -15,10 +15,7 @@ use binius_ip_prover::{
 		ProveSingleOutput, bivariate_product_prover, prove_single, round_evals::RoundEvals,
 	},
 };
-use binius_math::{
-	FieldVec,
-	multilinear::eq::{eq_ind_partial_eval, eq_ind_zero},
-};
+use binius_math::{FieldVec, multilinear::eq::eq_ind_zero};
 use binius_utils::{
 	checked_arithmetics::log2_ceil_usize,
 	rayon::{
@@ -33,6 +30,7 @@ use super::{
 	claims::PreparedOperandClaims, key_collection::KeyCollection, phase_1::Phase1Output,
 	segment_words::SegmentWords,
 };
+use crate::tensor_expand_to_host;
 
 /// Proves the second phase of the shift protocol reduction.
 ///
@@ -85,13 +83,13 @@ where
 		g_eval: _,
 	} = phase_1_output;
 
-	let r_j_tensor = eq_ind_partial_eval::<F>(&r_j);
+	let r_j_tensor = tensor_expand_to_host(compute, &r_j);
 
 	// Fold each segment separately.
 	// The combined witness is never materialized.
 	// Each fold is zero-padded to enough variables to cover its own segment's length.
 	// Both columns fold against the same round tensor, sharing one lookup-table build.
-	let r_j_weights = <&[F; Word::BITS]>::try_from(r_j_tensor.as_ref())
+	let r_j_weights = <&[F; Word::BITS]>::try_from(r_j_tensor.as_slice())
 		.expect("r_j has Word::LOG_BITS coordinates");
 	let [public_folded, hidden_folded] = <[_; 2]>::try_from(
 		compute.exec(compute.fold_words_batch(&[words.public, words.hidden], r_j_weights)),
@@ -100,7 +98,7 @@ where
 	.expect("fold_words_batch returns one buffer per input slice");
 
 	let (public_monster, hidden_monster) =
-		key_collection.build_monster_segments(alloc, prepared, shift_ind_eval, &inner, &outer);
+		key_collection.build_monster_segments(compute, prepared, shift_ind_eval, &inner, &outer);
 
 	// Both halves of the sumcheck share one word-index space, spanning the wider segment.
 	// The hidden segment is normally the wider one.

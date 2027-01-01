@@ -78,21 +78,27 @@ where
 	/// 2. Uses the NTT lookup to efficiently compute the univariate polynomial evaluations
 	/// 3. Caches these evaluations for later use in the [`round_message`](Self::round_message)
 	///    method
-	pub fn compute_message(
+	pub fn compute_message<P, A>(
 		log_words: usize,
 		first_col: Data,
 		second_col: Data,
 		big_field_zerocheck_challenges: Vec<F>,
 		prover_message_domain: &BinarySubspace<B8>,
-	) -> Self {
+		compute: &FastCompute<P, A>,
+	) -> Self
+	where
+		P: PackedField<Scalar = F>,
+		A: Allocator,
+	{
 		let univariate_round_message = tracing::debug_span!("Compute univariate round message")
 			.in_scope(|| {
-				sumcheck_round_messages::univariate_round_message_extension_domain::<F>(
+				sumcheck_round_messages::univariate_round_message_extension_domain(
 					log_words,
 					&first_col,
 					&second_col,
 					&big_field_zerocheck_challenges,
 					prover_message_domain,
+					compute,
 				)
 			});
 

@@ -5,6 +5,7 @@
 use std::ops::Deref;
 
 use binius_alloc::{Allocator, CollectIntoAllocVec, VecLike};
+use binius_compute_fast::FastCompute;
 use binius_core::{ValueTable, word::Word};
 use binius_field::{BinaryField, PackedField};
 use binius_math::{FieldVec, inner_product::inner_product};
@@ -63,17 +64,17 @@ impl<F: BinaryField, A: Allocator> FoldedWitness<F, A> {
 	/// # Panics
 	///
 	/// Panics if the point width does not match the batch dimension.
-	pub fn fold_instances<Data: Deref<Target = [Word]>>(
+	pub fn fold_instances<P: PackedField<Scalar = F>, Data: Deref<Target = [Word]>>(
 		table: &ValueTable<Data>,
 		r_rho: &[F],
-		alloc: &A,
+		compute: &FastCompute<P, A>,
 	) -> Self {
 		// Invariant: one challenge coordinate per instance-axis variable.
 		assert_eq!(r_rho.len(), table.log_instances(), "r_rho must match the batch dimension");
 
 		// The bit lookup tables and per-chunk weights depend only on the point.
 		// Build them once here, then share them across every word position.
-		let folder = WordAxisFolder::<F>::new(r_rho);
+		let folder = WordAxisFolder::<F>::new(r_rho, compute);
 		let n_words = table.n_hidden_words();
 
 		// Invariant: the stored words split evenly into one chunk per committed word.
@@ -89,7 +90,7 @@ impl<F: BinaryField, A: Allocator> FoldedWitness<F, A> {
 			.par_chunks(1 << table.log_instances())
 			// Collapse those instances into 64 elements, one per bit position.
 			.map(|instance_words| folder.fold(instance_words))
-			.collect_into_alloc_vec(alloc);
+			.collect_into_alloc_vec(compute.alloc_ref());
 
 		Self { words }
 	}
@@ -298,7 +299,8 @@ mod tests {
 
 			// Route A: collapse instances, then evaluate the (bit, word) multilinear.
 			// The low coordinates are the bit axis, matching the layout the fold produces.
-			let folded = FoldedWitness::<B128, _>::fold_instances(&table, &r_rho, &GlobalAllocator);
+			let compute = FastCompute::<P>::new();
+			let folded = FoldedWitness::<B128, _>::fold_instances(&table, &r_rho, &compute);
 			let (r_bit, r_wire) = r.split_at(Word::LOG_BITS);
 			let lhs = folded.evaluate(r_bit, r_wire);
 
@@ -322,7 +324,6 @@ mod tests {
 				committed.resize(committed.len() + padded_words - n_committed, Word::ZERO);
 			}
 			let bit_weights: [B128; Word::BITS] = bit_tensor.try_into().unwrap();
-			let compute = FastCompute::<P>::new();
 			let folded_words = compute.exec(compute.fold_words(&committed, &bit_weights));
 
 			// Route B evaluates over (word, instance), so the point is reordered to match.
@@ -356,7 +357,8 @@ mod tests {
 
 		for table in [unpadded, padded] {
 			let r_rho = random_scalars::<B128>(&mut rng, table.log_instances());
-			let folded = FoldedWitness::<B128, _>::fold_instances(&table, &r_rho, &GlobalAllocator);
+			let compute = FastCompute::<B128>::new();
+			let folded = FoldedWitness::<B128, _>::fold_instances(&table, &r_rho, &compute);
 
 			// The bit point, and a word point as wide as the padded word axis.
 			let r_j = random_scalars::<B128>(&mut rng, Word::LOG_BITS);
@@ -381,8 +383,8 @@ mod tests {
 		// Fixture state: two instances of the smallest witness that populates.
 		let c = crc64_circuit();
 		let table = populate_crc64_witness(&c, &[[0; N_INPUT_WORDS], [1; N_INPUT_WORDS]]);
-		let folded =
-			FoldedWitness::<B128, _>::fold_instances(&table, &[B128::new(7)], &GlobalAllocator);
+		let compute = FastCompute::<B128>::new();
+		let folded = FoldedWitness::<B128, _>::fold_instances(&table, &[B128::new(7)], &compute);
 
 		// Mutation: one coordinate short of the bit axis.
 		//

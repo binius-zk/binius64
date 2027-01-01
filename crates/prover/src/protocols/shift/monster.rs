@@ -4,12 +4,14 @@
 use std::iter;
 
 use binius_alloc::{Allocator, VecLike};
+use binius_compute_fast::FastCompute;
 use binius_core::{ShiftVariant, constraint_system::Shift, word::Word};
 use binius_field::{BinaryField, Field, PackedField};
-use binius_math::{FieldBuffer, FieldVec, multilinear::eq::eq_ind_partial_eval};
+use binius_math::{FieldBuffer, FieldVec};
 use tracing::instrument;
 
 use super::{phase_1::SHIFT_OPERATOR_LOG_LEN, shift_ind::ShiftChallenge};
+use crate::tensor_expand_to_host;
 
 /// The width the half-word (`*32`) shift variants act over.
 const HALF_WORD_BITS: usize = 32;
@@ -21,24 +23,27 @@ const HALF_WORD_BITS: usize = 32;
 /// Keeping them apart holds the weights at `2 * SHIFT_COUNT` entries rather than `SHIFT_COUNT^2`.
 pub(super) struct OuterSlotWeights<F: Field> {
 	/// The equality indicator over the outer variant axis, one weight per shift variant.
-	variant: FieldBuffer<F>,
+	variant: Vec<F>,
 	/// The equality indicator over the outer amount axis, one weight per shift amount.
-	amount: FieldBuffer<F>,
+	amount: Vec<F>,
 }
 
-impl<F: Field> OuterSlotWeights<F> {
+impl<F: BinaryField> OuterSlotWeights<F> {
 	/// The equality indicators of the outer slot's challenge point.
-	pub(super) fn new(outer: &ShiftChallenge<F>) -> Self {
+	pub(super) fn new<P: PackedField<Scalar = F>, A: Allocator>(
+		outer: &ShiftChallenge<F>,
+		compute: &FastCompute<P, A>,
+	) -> Self {
 		Self {
-			variant: eq_ind_partial_eval::<F>(&outer.variant),
-			amount: eq_ind_partial_eval::<F>(&outer.amount),
+			variant: tensor_expand_to_host(compute, &outer.variant),
+			amount: tensor_expand_to_host(compute, &outer.amount),
 		}
 	}
 
 	/// The weight one outer shift contributes to its sequence's scalar.
 	#[inline]
 	pub(super) fn weight(&self, shift: Shift) -> F {
-		self.variant.as_ref()[shift.variant as usize] * self.amount.as_ref()[shift.amount as usize]
+		self.variant[shift.variant as usize] * self.amount[shift.amount as usize]
 	}
 }
 
@@ -246,8 +251,9 @@ mod tests {
 			// Method 1: the claim phase 3 starts from, with the carried constant set to one.
 			let subspace = BinarySubspace::<Rijndael8b>::with_dim(Word::LOG_BITS).isomorphic();
 			let l_tilde = subspace.lagrange_evals_buffer(r_zhat_prime);
+			let compute = FastCompute::<P>::new();
 			let claimed = ShiftIndSumcheck::<P, _>::new(
-				&GlobalAllocator,
+				&compute,
 				l_tilde.as_ref(),
 				&ShiftChallengePoint::new(&r_j, &shift),
 				F::ONE,

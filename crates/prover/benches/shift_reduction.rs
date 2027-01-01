@@ -203,6 +203,7 @@ fn bench_shift_phases(c: &mut Criterion) {
 	let hidden_words = value_vec.non_public();
 	let subspace = BinarySubspace::<Rijndael8b>::with_dim(Word::LOG_BITS).isomorphic();
 
+	let compute = FastCompute::<P>::new();
 	// Prepare the operator data. Sampling is cheap and not part of any benched phase, so a
 	// throwaway transcript stands in for the proving one and yields realistic-magnitude data.
 	// SHA256 has no IMUL or BMUL constraints, so those evals are zero, matching the real prover
@@ -218,7 +219,7 @@ fn bench_shift_phases(c: &mut Criterion) {
 		]
 		.concat(),
 	}
-	.prepare(&mut ProverTranscript::<StdChallenger>::default());
+	.prepare(&mut ProverTranscript::<StdChallenger>::default(), &compute);
 
 	// The phases are sequential and stateful: each one consumes the previous phase's outputs.
 	//
@@ -246,7 +247,6 @@ fn bench_shift_phases(c: &mut Criterion) {
 
 	let g = build_combined_g();
 	let oblong_weights = subspace.lagrange_evals_buffer(prepared.r_zhat_prime);
-	let compute = FastCompute::<P>::new();
 	let Phase1Output {
 		r_j,
 		inner: inner_shift,
@@ -273,7 +273,7 @@ fn bench_shift_phases(c: &mut Criterion) {
 	)
 	.unwrap();
 	let (public_monster, hidden_monster) = key_collection.build_monster_segments::<F, P, _>(
-		&GlobalAllocator,
+		&compute,
 		&prepared,
 		shift_ind_eval,
 		&inner_shift,
@@ -316,7 +316,7 @@ fn bench_shift_phases(c: &mut Criterion) {
 	group.bench_function("phase2_build_monster_segments", |b| {
 		b.iter(|| {
 			key_collection.build_monster_segments::<F, P, _>(
-				&GlobalAllocator,
+				&compute,
 				&prepared,
 				shift_ind_eval,
 				&inner_shift,
