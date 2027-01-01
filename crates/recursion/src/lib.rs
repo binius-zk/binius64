@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Building a Binius64 circuit that verifies a Binius64 proof.
 //!

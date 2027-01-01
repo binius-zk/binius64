@@ -1,4 +1,4 @@
-// Copyright 2025-2026 The Binius Developers
+// Copyright 2025-2027 The Binius Developers
 //! Shared bytecode execution core for the circuit interpreters.
 //!
 //! Both interpreters run the same bytecode through the same opcode dispatch.

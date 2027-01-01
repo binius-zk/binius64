@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Blake3 hash and compression functions for use in Merkle tree constructions.
 //!

@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Multi-buffer SHA-256 over the x86-64 SHA extension.
 //!

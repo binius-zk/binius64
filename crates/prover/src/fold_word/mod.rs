@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Contracting a word list along its word axis against an equality tensor.
 //!

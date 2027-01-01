@@ -1,5 +1,5 @@
 // Copyright 2023-2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Binary field implementation of GF(2^128) with a modulus of X^128 + X^7 + X^2 + X + 1.
 //! This is the GHASH field used in AES-GCM.

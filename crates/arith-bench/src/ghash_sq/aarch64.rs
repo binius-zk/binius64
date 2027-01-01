@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! GHASH² sliced multiplication and squaring using aarch64 `PMULL` instructions.
 //!
 //! Elements are held as `poly64x2_t` and the unreduced widening products as the three 128-bit

@@ -1,5 +1,5 @@
 // Copyright 2024-2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 use binius_field::{BinaryField, ExtensionField};
 use binius_math::{line::extrapolate_line, ntt::AdditiveNTT};

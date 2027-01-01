@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! GHASH² sliced multiplication and squaring using x86_64 CLMUL instructions.
 
 #[cfg(target_arch = "x86_64")]

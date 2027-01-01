@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Witness-generation benchmark for [`ValueTable`], serial and parallel.
 //!
 //! The circuit applies one Keccak-f1600 permutation to a 25-word state. The state words are

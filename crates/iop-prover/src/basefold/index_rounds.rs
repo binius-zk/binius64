@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! The oracle-index rounds of the batched BaseFold sumcheck, run on the per-round buffers.
 //!

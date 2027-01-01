@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Proves a composite M4 constraint system read from disk, writing the proof out as a file.
 

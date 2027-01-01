@@ -1,4 +1,4 @@
-// Copyright 2025-2026 The Binius Developers
+// Copyright 2025-2027 The Binius Developers
 
 //! The batched layer schedule: one uniform round dance over every tree in the batch.
 

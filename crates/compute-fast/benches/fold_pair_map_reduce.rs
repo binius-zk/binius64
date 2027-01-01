@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Benchmarks individual [`FastCompute::fold_pair_map_reduce`] rounds across compositions,
 //! unweighted vs eq-weighted paths, and fused owned/borrowed folds.

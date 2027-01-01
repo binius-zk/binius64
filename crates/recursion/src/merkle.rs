@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! In-circuit verification of a binary Merkle commitment over 128-bit field elements.
 //!

@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Circuit gadgets — functions generic over [`CircuitBuilder`] that take input wires and return
 //! output wires.

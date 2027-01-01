@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Benchmarks [`FastCompute::tensor_expand`], mirroring `binius-math`'s `eq_ind_partial_eval`.
 

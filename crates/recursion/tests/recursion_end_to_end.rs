@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! The recursion pipeline, end to end, over a CRC-64 inner circuit.
 //!

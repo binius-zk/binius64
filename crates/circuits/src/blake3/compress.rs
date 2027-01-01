@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! BLAKE3 compression primitive.
 //!
 //! A BLAKE3 block is 64 bytes (16 × 32-bit words). The compression function mixes an

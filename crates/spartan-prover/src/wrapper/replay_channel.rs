@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! [`ReplayChannel`]: an [`IPVerifierChannel`] that replays recorded interaction values through a
 //! [`WitnessGenerator`], filling both inout and private wires in the outer witness.

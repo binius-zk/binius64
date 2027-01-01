@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Direct aarch64 `PMULL`-accelerated multiplication for the Monbijou field and its extensions.
 //!
 //! Monbijou elements are represented with the `poly64x2_t` underlier (a SIMD vector, so the

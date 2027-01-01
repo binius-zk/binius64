@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! BLAKE2s compression primitive.
 //!
 //! A BLAKE2s block is 64 bytes: 16 32-bit words.

@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! The witness for an M4 constraint system: the main chip's values and one table per chip.
 

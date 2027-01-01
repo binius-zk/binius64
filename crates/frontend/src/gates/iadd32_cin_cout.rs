@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Parallel 32-bit unsigned integer addition with carry-in and carry-out.
 //!
 //! Performs simultaneous independent 32-bit additions on the upper and lower 32-bit halves of

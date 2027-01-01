@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Transformations over the gate graph, each rewriting it in place or reporting what it found.
 

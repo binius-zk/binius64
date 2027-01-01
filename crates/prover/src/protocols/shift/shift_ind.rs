@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! The sumcheck rounds binding the bit index the shift indicators read, and the shift indicator
 //! partial evaluations they run over.

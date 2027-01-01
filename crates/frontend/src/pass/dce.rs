@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Dead-code elimination for the gate graph.
 //!
 //! A gate is *live* when it can affect the constraint system:

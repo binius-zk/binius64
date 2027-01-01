@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 // Copyright (c) 2026 leanEthereum
 //! WOTS (Winternitz one-time signature) with target-sum encoding.
 //!

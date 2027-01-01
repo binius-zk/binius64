@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Sliced multiplication and squaring for GHASH² elements.
 //!
 //! In the sliced representation, a pair of GHASH² elements `(a₀ + b₀Y, a₁ + b₁Y)` is stored as

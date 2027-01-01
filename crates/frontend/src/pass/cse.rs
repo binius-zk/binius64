@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Common-subexpression elimination on the gate graph.
 //!
 //! Two gates are structurally identical when they match on all of:

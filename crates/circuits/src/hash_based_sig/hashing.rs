@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 // Copyright (c) 2026 leanEthereum
 //! The XMSS hash layer: [`tweak_hash`] is the BLAKE3 keyed hash of the payload under `pp | tweak`,
 //! truncated to 16 bytes, for chain steps, Merkle nodes, WOTS public keys and message encodings

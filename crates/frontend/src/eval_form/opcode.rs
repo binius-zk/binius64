@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! The opcode byte at the head of every evaluation instruction.
 
 /// An evaluation instruction's opcode.

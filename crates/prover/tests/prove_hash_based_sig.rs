@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! M4 proof of a batch of XMSS verifications, each dispatched to a chip.
 //!
 //! The companion to `prove_hash_primitives`, one level up: that file proves a batch of bare

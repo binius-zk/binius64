@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! GHASH² widening multiply for targets with a 256-bit carry-less multiply.
 //!

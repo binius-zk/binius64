@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Binary field implementation of GF(2^256) as a degree-two extension of the GHASH field.
 //!

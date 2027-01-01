@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! XMSS multi-signature verification.
 //!
 //! `n` signers with independent trees sign one message at one epoch, and the circuit verifies

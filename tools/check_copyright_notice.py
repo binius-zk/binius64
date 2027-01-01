@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Copyright 2025 Irreducible Inc.
-# Copyright 2026 The Binius Developers
+# Copyright 2026-2027 The Binius Developers
 """Check and fix copyright headers in Rust files."""
 
 import argparse
@@ -31,13 +31,34 @@ def get_rust_files(dirname):
         return sorted(str(p) for p in Path(dirname).rglob("*.rs"))
 
 
+def iter_header_lines(lines):
+    """Yield (index, stripped_line) for the leading plain-comment header block."""
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped == "":
+            continue
+        if stripped.startswith("//") and not stripped.startswith(("///", "//!")):
+            yield idx, stripped
+        else:
+            break
+
+
 def check_file(filepath):
-    """Get first line of file, or full lines if return_lines=True."""
+    """Return the copyright header line for the file (preferring COPYRIGHT_HOLDER)."""
     try:
         with open(filepath, "r", encoding="utf-8") as f:
-            return f.readline().strip()
+            lines = f.readlines()
     except Exception:
         return None
+
+    first_copyright = None
+    for _, stripped in iter_header_lines(lines):
+        if stripped.startswith("// Copyright"):
+            if COPYRIGHT_HOLDER in stripped:
+                return stripped
+            if first_copyright is None:
+                first_copyright = stripped
+    return first_copyright
 
 
 def fix_file(filepath, old_header=None):
@@ -54,9 +75,11 @@ def fix_file(filepath, old_header=None):
                 if (year := match.group(1)) != str(YEAR):
                     header = f"// Copyright {year}-{YEAR} {COPYRIGHT_HOLDER}\n"
 
-        # Update or insert header
-        if lines and lines[0].startswith("// Copyright") and COPYRIGHT_HOLDER in lines[0]:
-            lines[0] = header
+        # Update existing COPYRIGHT_HOLDER line in header, or insert at top
+        for idx, stripped in iter_header_lines(lines):
+            if stripped.startswith("// Copyright") and COPYRIGHT_HOLDER in stripped:
+                lines[idx] = header
+                break
         else:
             lines.insert(0, header)
 
@@ -84,15 +107,11 @@ def main():
         print("No Rust files found in crates/")
         return 1
 
-    # Group files by their first line
+    # Group files by their copyright header
     headers = defaultdict(list)
     for filepath in files:
-        first_line = check_file(filepath)
-        key = (
-            first_line
-            if first_line and first_line.startswith("// Copyright")
-            else "[NO COPYRIGHT]"
-        )
+        header_line = check_file(filepath)
+        key = header_line if header_line else "[NO COPYRIGHT]"
         headers[key].append(filepath)
 
     # Categorize headers

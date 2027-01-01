@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Bit vectors over the hypercube stored as their set bits, and their multilinear extensions.
 

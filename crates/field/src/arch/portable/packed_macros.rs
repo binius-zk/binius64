@@ -1,5 +1,5 @@
 // Copyright 2024-2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 /// Defines a packed binary field over an underlier, with the scalar it packs and its arithmetic.
 ///

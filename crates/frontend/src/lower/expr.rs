@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! The operand expression DSL: build a [`WireExpr`] as an XOR of shifted-wire terms.
 

@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! End-to-end M4 proving throughput for batches of independent primitives.
 //!
 //! One benchmark runs per primitive, each proving a batch of instances of a single-instance circuit

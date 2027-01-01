@@ -1,4 +1,4 @@
-// Copyright 2025-2026 The Binius Developers
+// Copyright 2025-2027 The Binius Developers
 // Copyright 2025 Irreducible Inc.
 
 //! Batch multiplicative inversion via Montgomery's trick.

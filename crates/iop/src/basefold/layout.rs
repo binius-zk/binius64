@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Placement of each round's oracles inside the one oracle the round is committed as.
 //!

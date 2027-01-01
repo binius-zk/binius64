@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Aggregation of XMSS signatures on a common message.
 //!
 //! Each signer has an independent tree, so a public key is a `(root, public parameter)` pair and

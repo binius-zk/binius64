@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 use binius_alloc::BufferPool;
 use binius_field::{Ghash128b as B128, PackedField, arch::OptimalPackedB128};

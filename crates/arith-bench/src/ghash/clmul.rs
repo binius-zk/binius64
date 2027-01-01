@@ -15,7 +15,7 @@
 // Modified by Irreducible Inc. (2025): Translated from C++ to Rust
 // Original: lib/gf2k/sysdep.h from google/longfellow-zk
 //
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Hardware-accelerated GHASH multiplication using CLMUL instructions.
 //!

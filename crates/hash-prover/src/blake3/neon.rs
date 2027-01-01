@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! AArch64 NEON block compression for the multi-lane Blake3 kernel.
 

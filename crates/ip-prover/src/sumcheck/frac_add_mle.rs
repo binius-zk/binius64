@@ -1,4 +1,4 @@
-// Copyright 2025-2026 The Binius Developers
+// Copyright 2025-2027 The Binius Developers
 
 use binius_alloc::Allocator;
 use binius_field::{Field, PackedField};

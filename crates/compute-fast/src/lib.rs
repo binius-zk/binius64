@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Packed-field SIMD and Rayon CPU backend for [`binius_compute::Compute`].
 //!

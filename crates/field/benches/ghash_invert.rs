@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Benchmark GHASH field inversion (Itoh-Tsujii, which now backs `InvertOrZero`) across packing
 //! widths: the scalar `Ghash128b` and the 1x/2x/4x packed fields.

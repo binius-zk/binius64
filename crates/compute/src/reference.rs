@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! The obviously-correct single-threaded backend over `Vec<F>`, plus shared scalar reference
 //! helpers imported by other backends.

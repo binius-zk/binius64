@@ -187,7 +187,7 @@
       same "printed page" as the copyright notice for easier
       identification within third-party archives.
 
-   Copyright 2025 The Binius Developers
+   Copyright 2025-2027 The Binius Developers
    Copyright 2025 Irreducible, Inc.
 
    Licensed under the Apache License, Version 2.0 (the "License");

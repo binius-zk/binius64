@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Bmul gate implements multiplication in the GHASH field GF(2^128).
 //!
 //! Each field element is carried by a `(lo, hi)` pair of 64-bit words. Uses the BmulConstraint:

@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Assert that a wire, interpreted as a MSB-bool, is false.
 //! i.e., we are checking whether its most-significant bit is 0. all lower bits get ignored.
 //!

@@ -14,7 +14,7 @@
 // shall be included in all copies or substantial portions
 // of the Software.
 
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Constant-time software implementation of GHASH for 64-bit architectures.
 //!

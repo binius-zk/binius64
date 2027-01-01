@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Circuits composed out of chips, each generating the witness of one M4 chip.
 //!

@@ -125,7 +125,7 @@ Apache-2.0 and MIT licenses, without any additional terms or conditions.
 
 ### Apache-2.0 Notice
 
-  Copyright 2025 The Binius Developers
+  Copyright 2025-2027 The Binius Developers
   Copyright 2025 Irreducible, Inc.
 
   Licensed under the Apache License, Version 2.0 (the "License");
@@ -142,7 +142,7 @@ Apache-2.0 and MIT licenses, without any additional terms or conditions.
 
 ### MIT Notice
 
-  Copyright (c) 2025 The Binius Developers
+  Copyright (c) 2025-2027 The Binius Developers
   Copyright (c) 2025 Irreducible, Inc.
 
   Permission is hereby granted, free of charge, to any person obtaining a copy

@@ -1,5 +1,5 @@
 // Copyright 2025 Irreducible Inc.
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 //! Gate fusion optimization.
 //!
 //! The main cost of our system is coming from the number of AND constraints. The less we have the

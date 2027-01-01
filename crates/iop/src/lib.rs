@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Interactive Oracle Protocol (IOP) components for Binius64 verification.
 //!

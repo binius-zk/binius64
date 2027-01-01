@@ -1,4 +1,4 @@
-// Copyright 2026 The Binius Developers
+// Copyright 2026-2027 The Binius Developers
 
 //! Proximity-test oracles, which recover a folded value by opening the cosets it folds.
 //!
