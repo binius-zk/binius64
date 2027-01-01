@@ -261,6 +261,32 @@ impl<F: BinaryField> Compute<F> for FakeDeviceCompute<F> {
 		})
 	}
 
+	fn fold_words_batch<'a>(
+		&self,
+		words: &[FakeWords<'a>],
+		weights: &[F; Word::BITS],
+	) -> Lazy<'a, Vec<FakeVec>>
+	where
+		Self: 'a,
+	{
+		let arena = self.arena.clone();
+		let words = words.to_vec();
+		let weights = *weights;
+		Box::new(move || {
+			if words.is_empty() {
+				return Vec::new();
+			}
+			let mut arena = launch(&arena);
+			words
+				.into_iter()
+				.map(|slice| {
+					let out = reference::fold_words(&arena.words[slice.id], &weights);
+					push(&mut arena, out)
+				})
+				.collect()
+		})
+	}
+
 	fn fold_highest_var<'a>(&self, col: Column<FakeVec, FakeSlice<'a>>, r: F) -> Lazy<'a, FakeVec>
 	where
 		Self: 'a,

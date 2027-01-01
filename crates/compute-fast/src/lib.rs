@@ -71,7 +71,9 @@ use rayon::prelude::*;
 ///   reduced once per chunk.
 /// - **Monomorphized composition loops:** Each chunk dispatches once per [`Composition`] variant
 ///   into monomorphized inner loops.
-/// - **Word folding:** [`Compute::fold_words`] delegates to [`BitAxisFolder`].
+/// - **Word folding:** [`Compute::fold_words`] and [`Compute::fold_words_batch`] delegate to
+///   [`BitAxisFolder`], with `fold_words_batch` building the lookup tables once and sharing them
+///   across all slices in parallel.
 pub struct FastCompute<P, A: Allocator = GlobalAllocator> {
 	alloc: A,
 	_marker: PhantomData<fn() -> P>,
@@ -648,6 +650,29 @@ impl<P: PackedField<Scalar: BinaryField>, A: Allocator> Compute<P::Scalar> for F
 		let alloc = self.alloc;
 		let weights = *weights;
 		Box::new(move || BitAxisFolder::new(&weights).fold::<P, A>(&alloc, words))
+	}
+
+	fn fold_words_batch<'a>(
+		&self,
+		words: &[&'a [Word]],
+		weights: &[P::Scalar; Word::BITS],
+	) -> Lazy<'a, Vec<FieldVec<P, A>>>
+	where
+		Self: 'a,
+	{
+		let alloc = self.alloc;
+		let words = words.to_vec();
+		let weights = *weights;
+		Box::new(move || {
+			if words.is_empty() {
+				return Vec::new();
+			}
+			let folder = BitAxisFolder::new(&weights);
+			words
+				.into_par_iter()
+				.map(|slice| folder.fold::<P, A>(&alloc, slice))
+				.collect()
+		})
 	}
 
 	fn fold_highest_var<'a>(

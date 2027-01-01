@@ -219,6 +219,24 @@ impl<F: BinaryField> Compute<F> for ReferenceCompute {
 		Box::new(move || fold_words(words, &weights))
 	}
 
+	fn fold_words_batch<'a>(
+		&self,
+		words: &[&'a [Word]],
+		weights: &[F; Word::BITS],
+	) -> Lazy<'a, Vec<Vec<F>>>
+	where
+		Self: 'a,
+	{
+		let words = words.to_vec();
+		let weights = *weights;
+		Box::new(move || {
+			words
+				.into_iter()
+				.map(|slice| fold_words(slice, &weights))
+				.collect()
+		})
+	}
+
 	fn fold_highest_var<'a>(&self, col: Column<Vec<F>, &'a [F]>, r: F) -> Lazy<'a, Vec<F>>
 	where
 		Self: 'a,
