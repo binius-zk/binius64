@@ -28,7 +28,7 @@ use binius_math::{
 	field_buffer::FieldBuffer,
 	inner_product::inner_product_buffers,
 	multilinear::{
-		eq::{eq_ind_partial_eval, eq_ind_partial_eval_scalars},
+		eq::eq_ind_partial_eval_scalars,
 		evaluate::{evaluate, evaluate_inplace},
 	},
 };
@@ -395,7 +395,7 @@ where
 		let output_guard = tracing::debug_span!("Compute output bit evals").entered();
 		// All four columns fold against the same point, so the lookup tables and the per-chunk
 		// weights are built once and shared.
-		let folder = WordAxisFolder::<F>::new(r_out);
+		let folder = WordAxisFolder::<F>::new(r_out, self.compute);
 		let [a_evals, b_evals, c_lo_evals, c_hi_evals] =
 			[a_exponents, b_exponents, c_lo_exponents, c_hi_exponents]
 				.into_par_iter()
@@ -455,10 +455,11 @@ where
 
 		// Compute leaf evaluations at x_point
 		let leaf_guard = tracing::debug_span!("Compute base layer partial evals").entered();
-		let x_tensor = eq_ind_partial_eval(x_point);
+		let x_tensor = self.compute.exec(self.compute.tensor_expand(x_point));
+		let x_tensor_view = x_tensor.as_view();
 		let b_leaves_evals = b_leaves
 			.par_chunks(n_vars)
-			.map(|b_leaf| inner_product_buffers(&b_leaf, &x_tensor))
+			.map(|b_leaf| inner_product_buffers(&b_leaf, &x_tensor_view))
 			.collect::<Vec<_>>();
 		drop(leaf_guard);
 
@@ -609,7 +610,7 @@ where
 		// eq(r_limb) to bind them to the final-layer sumchecks.
 		let regather_guard = tracing::debug_span!("Regather per-limb evals").entered();
 		let twists = limb_column_twists();
-		let x_tensor = eq_ind_partial_eval(r_content);
+		let x_tensor = self.compute.exec(self.compute.tensor_expand(r_content));
 		let limb_evals = |tree: usize| {
 			(0..N_LIMBS)
 				.map(|limb| {

@@ -99,7 +99,7 @@ pub fn prove_sumcheck_basefold<A, F, P, NTT, Channel, Data>(
 		// Send the round coefficients first: on a commitment round, `execute_fold_round` commits
 		// the folded codeword and writes its root, which must land after the coefficients.
 		channel.send_many(round_coeffs.clone().truncate().coeffs());
-		fri_folder.execute_fold_round(channel);
+		fri_folder.execute_fold_round(channel, compute);
 
 		let challenge = channel.sample();
 		fri_folder.receive_challenge(challenge);
@@ -120,13 +120,13 @@ pub fn prove_sumcheck_basefold<A, F, P, NTT, Channel, Data>(
 			.expect("the bivariate-product prover proves exactly one claim");
 
 		channel.send_many(round_coeffs.truncate().coeffs());
-		fri_folder.execute_fold_round(channel);
+		fri_folder.execute_fold_round(channel, compute);
 
 		let challenge = channel.sample();
 		sumcheck.fold(challenge);
 		fri_folder.receive_challenge(F::ONE + challenge);
 	}
 
-	fri_folder.execute_fold_round(channel);
+	fri_folder.execute_fold_round(channel, compute);
 	fri_folder.finish_proof(channel);
 }

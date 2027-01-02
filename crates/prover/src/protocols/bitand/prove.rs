@@ -80,6 +80,7 @@ where
 		b,
 		big_field_zerocheck_challenges,
 		&prover_message_domain,
+		compute,
 	);
 
 	channel.send_many(prover.round_message());

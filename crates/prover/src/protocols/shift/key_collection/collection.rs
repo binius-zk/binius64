@@ -2,9 +2,10 @@
 // Copyright 2026-2027 The Binius Developers
 
 use binius_alloc::{Allocator, VecLike};
+use binius_compute_fast::FastCompute;
 use binius_core::constraint_system::{ConstraintSystem, InoutSegment};
 use binius_field::{BinaryField, PackedField, WideMul};
-use binius_math::{FieldBuffer, FieldVec, multilinear::eq::eq_ind_partial_eval};
+use binius_math::{FieldBuffer, FieldVec};
 use binius_utils::{
 	checked_arithmetics::log2_ceil_usize,
 	rayon::{
@@ -17,8 +18,11 @@ use bytes::{Buf, BufMut};
 use tracing::instrument;
 
 use super::{builder, dense_shift_encoding::DenseShiftEncoding, key_segment::KeySegment};
-use crate::protocols::shift::{
-	claims::PreparedOperandClaims, monster::OuterSlotWeights, shift_ind::ShiftChallenge,
+use crate::{
+	protocols::shift::{
+		claims::PreparedOperandClaims, monster::OuterSlotWeights, shift_ind::ShiftChallenge,
+	},
+	tensor_expand_to_host,
 };
 
 /// The prover's complete view of a constraint system's shift keys, split by value-vector segment.
@@ -78,7 +82,7 @@ impl KeyCollection {
 	#[instrument(skip_all, name = "build_monster_segments")]
 	pub fn build_monster_segments<F, P: PackedField<Scalar = F>, A: Allocator>(
 		&self,
-		alloc: &A,
+		compute: &FastCompute<P, A>,
 		prepared: &PreparedOperandClaims<F>,
 		h_eval: F,
 		inner: &ShiftChallenge<F>,
@@ -87,8 +91,9 @@ impl KeyCollection {
 	where
 		F: BinaryField,
 	{
-		let r_v_tensor = eq_ind_partial_eval::<F>(&inner.variant);
-		let r_s_tensor = eq_ind_partial_eval::<F>(&inner.amount);
+		let alloc = compute.alloc_ref();
+		let r_v_tensor = tensor_expand_to_host(compute, &inner.variant);
+		let r_s_tensor = tensor_expand_to_host(compute, &inner.amount);
 
 		// Invariant: a key's sequence weight factorizes across its two slots.
 		//
@@ -97,7 +102,7 @@ impl KeyCollection {
 		//
 		// So one table per slot suffices, at `2 * SHIFT_COUNT` entries instead of
 		// `SHIFT_COUNT^2`.
-		let outer_weights = OuterSlotWeights::<F>::new(outer);
+		let outer_weights = OuterSlotWeights::<F>::new(outer, compute);
 
 		// The scalars of one key segment, laid out with the operand column innermost, so a key's
 		// weights form one contiguous chunk its wide accumulation can index by column.
@@ -110,8 +115,8 @@ impl KeyCollection {
 				.iter()
 				.flat_map(|[inner_shift, outer_shift]| {
 					let shift_scalar = h_eval
-						* r_v_tensor.as_ref()[inner_shift.variant as usize]
-						* r_s_tensor.as_ref()[inner_shift.amount as usize]
+						* r_v_tensor[inner_shift.variant as usize]
+						* r_s_tensor[inner_shift.amount as usize]
 						* outer_weights.weight(outer_shift);
 					prepared
 						.operand_weights

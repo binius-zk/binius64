@@ -212,7 +212,7 @@ impl<F: Field, P: PackedField<Scalar = F>, Data: BufferData<P> + Sync> SumcheckP
 ///
 /// Everything else follows the single-column prover in this module.
 /// A test pins the two together at one column.
-pub struct SparseMultiDenseProductSumcheckProver<P: PackedField> {
+pub struct SparseMultiDenseProductSumcheckProver<P: PackedField, Data: BufferData<P> = Vec<P>> {
 	/// The shared sparse multilinear, folded in place, once per round.
 	///
 	/// Indices are always below `1 << self.n_vars()`.
@@ -220,13 +220,13 @@ pub struct SparseMultiDenseProductSumcheckProver<P: PackedField> {
 
 	/// The dense multilinears, folded in place.
 	/// Their lengths track the free variables.
-	dense: Vec<FactoredMultilinear<P>>,
+	dense: Vec<FactoredMultilinear<P, Data>>,
 
 	/// Each column's sum claim, or its round polynomial awaiting the challenge that reduces it.
 	state: Vec<RoundState<RoundCoeffs<P::Scalar>, P::Scalar>>,
 }
 
-impl<P: PackedField> SparseMultiDenseProductSumcheckProver<P> {
+impl<P: PackedField, Data: BufferData<P> + Sync> SparseMultiDenseProductSumcheckProver<P, Data> {
 	/// Creates a prover for the claim that each sparse-dense product sums to its stated value.
 	///
 	/// # Arguments
@@ -242,7 +242,7 @@ impl<P: PackedField> SparseMultiDenseProductSumcheckProver<P> {
 	/// Panics if there is not one sum per column, or if any entry index is out of range.
 	pub fn new(
 		sparse: Vec<SparseEntry<P::Scalar>>,
-		dense: Vec<FactoredMultilinear<P>>,
+		dense: Vec<FactoredMultilinear<P, Data>>,
 		sums: &[P::Scalar],
 	) -> Self {
 		let n_vars = dense
@@ -278,8 +278,8 @@ impl<P: PackedField> SparseMultiDenseProductSumcheckProver<P> {
 	}
 }
 
-impl<F: Field, P: PackedField<Scalar = F>> SumcheckProver<F>
-	for SparseMultiDenseProductSumcheckProver<P>
+impl<F: Field, P: PackedField<Scalar = F>, Data: BufferData<P> + Sync> SumcheckProver<F>
+	for SparseMultiDenseProductSumcheckProver<P, Data>
 {
 	fn n_vars(&self) -> usize {
 		self.dense.first().map_or(0, FactoredMultilinear::n_vars)

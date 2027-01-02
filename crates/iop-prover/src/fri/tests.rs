@@ -4,6 +4,7 @@
 use std::{iter, vec};
 
 use binius_alloc::GlobalAllocator;
+use binius_compute_fast::FastCompute;
 use binius_field::{BinaryField, Field, Ghash128b as B128, PackedField, PackedGhash1x128b};
 use binius_hash::{StdDigest, StdHashSuite};
 use binius_iop::{
@@ -76,16 +77,17 @@ fn test_commit_prove_verify_success<F, P>(
 		prover_channel.send_merkle_commitment(codeword.as_view(), 1 << log_batch_size);
 
 	// Run the prover to generate the proximity proof
+	let compute = FastCompute::<P>::new();
 	let mut round_prover = FRIFoldProver::new(&params, &ntt, codeword, codeword_commitment);
 
 	// Note: The prover does an initial fold round before receiving any challenges
 	// This is round 0, which won't produce a commitment when log_batch_size > 0
-	round_prover.execute_fold_round(&mut prover_channel);
+	round_prover.execute_fold_round(&mut prover_channel, &compute);
 
 	for _i in 0..params.n_fold_rounds() {
 		let challenge: F = IPProverChannel::sample(&mut prover_channel);
 		round_prover.receive_challenge(challenge);
-		round_prover.execute_fold_round(&mut prover_channel);
+		round_prover.execute_fold_round(&mut prover_channel, &compute);
 	}
 
 	round_prover.finish_proof(&mut prover_channel);
@@ -274,13 +276,14 @@ fn test_commit_prove_verify_batched_multi_oracle() {
 	}
 
 	// Run the prover to fold the committed codewords.
+	let compute = FastCompute::<P>::new();
 	let mut round_prover = FRIFoldProver::new_batch(&params, &ntt, committed_codewords);
 
-	round_prover.execute_fold_round(&mut prover_channel);
+	round_prover.execute_fold_round(&mut prover_channel, &compute);
 	for _ in 0..params.n_fold_rounds() {
 		let challenge: F = IPProverChannel::sample(&mut prover_channel);
 		round_prover.receive_challenge(challenge);
-		round_prover.execute_fold_round(&mut prover_channel);
+		round_prover.execute_fold_round(&mut prover_channel, &compute);
 	}
 	round_prover.finish_proof(&mut prover_channel);
 	// Hand the transcript back, releasing the channel's borrow of it.
@@ -408,13 +411,14 @@ fn test_commit_prove_verify_batched_mixed_skip() {
 	}
 
 	// Run the prover to fold the committed codewords.
+	let compute = FastCompute::<P>::new();
 	let mut round_prover = FRIFoldProver::new_batch(&params, &ntt, committed_codewords);
 
-	round_prover.execute_fold_round(&mut prover_channel);
+	round_prover.execute_fold_round(&mut prover_channel, &compute);
 	for _ in 0..params.n_fold_rounds() {
 		let challenge: F = IPProverChannel::sample(&mut prover_channel);
 		round_prover.receive_challenge(challenge);
-		round_prover.execute_fold_round(&mut prover_channel);
+		round_prover.execute_fold_round(&mut prover_channel, &compute);
 	}
 	round_prover.finish_proof(&mut prover_channel);
 	// Hand the transcript back, releasing the channel's borrow of it.
@@ -562,13 +566,14 @@ fn test_commit_prove_verify_lifted_multi_oracle() {
 	}
 
 	// Run the prover to fold the committed codewords.
+	let compute = FastCompute::<P>::new();
 	let mut round_prover = FRIFoldProver::new_batch(&params, &ntt, committed_codewords);
 
-	round_prover.execute_fold_round(&mut prover_channel);
+	round_prover.execute_fold_round(&mut prover_channel, &compute);
 	for _ in 0..params.n_fold_rounds() {
 		let challenge: F = IPProverChannel::sample(&mut prover_channel);
 		round_prover.receive_challenge(challenge);
-		round_prover.execute_fold_round(&mut prover_channel);
+		round_prover.execute_fold_round(&mut prover_channel, &compute);
 	}
 	round_prover.finish_proof(&mut prover_channel);
 	// Hand the transcript back, releasing the channel's borrow of it.
@@ -683,14 +688,15 @@ where
 	let codeword_commitment =
 		prover_channel.send_merkle_commitment(codeword.as_view(), 1 << log_batch_size);
 
+	let compute = FastCompute::<P>::new();
 	let mut round_prover = FRIFoldProver::new(&params, &ntt, codeword, codeword_commitment);
 
-	round_prover.execute_fold_round(&mut prover_channel);
+	round_prover.execute_fold_round(&mut prover_channel, &compute);
 
 	for _ in 0..params.n_fold_rounds() {
 		let challenge: F = IPProverChannel::sample(&mut prover_channel);
 		round_prover.receive_challenge(challenge);
-		round_prover.execute_fold_round(&mut prover_channel);
+		round_prover.execute_fold_round(&mut prover_channel, &compute);
 	}
 
 	round_prover.finish_proof(&mut prover_channel);

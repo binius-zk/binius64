@@ -3,7 +3,7 @@
 use std::iter::repeat_with;
 
 use binius_alloc::{BufferPool, GlobalAllocator};
-use binius_compute_fast::BitAxisFolder;
+use binius_compute_fast::{BitAxisFolder, FastCompute};
 use binius_core::word::Word;
 use binius_field::{Field, Random};
 use binius_ip_prover::sumcheck::{common::MleCheckProver, quadratic_mlecheck_prover};
@@ -46,15 +46,17 @@ fn bench(c: &mut Criterion) {
 		bench.iter(|| NTTLookup::new(&prover_message_domain));
 	});
 
+	let compute = FastCompute::<OptimalPackedB128>::new();
 	group.throughput(Throughput::Elements(1 << log_words));
 	group.bench_function(format!("univariate_round_message 2^{log_words}"), |bench| {
 		bench.iter(|| {
-			univariate_round_message_extension_domain::<B128>(
+			univariate_round_message_extension_domain(
 				log_words,
 				&a_words,
 				&b_words,
 				&big_field_zerocheck_challenges,
 				&prover_message_domain,
+				&compute,
 			)
 		});
 	});
@@ -72,23 +74,25 @@ fn bench(c: &mut Criterion) {
 		format!("univariate_round_message 2^{log_words} (40% zero padding)"),
 		|bench| {
 			bench.iter(|| {
-				univariate_round_message_extension_domain::<B128>(
+				univariate_round_message_extension_domain(
 					log_words,
 					&a_words_padded,
 					&b_words_padded,
 					&big_field_zerocheck_challenges,
 					&prover_message_domain,
+					&compute,
 				)
 			});
 		},
 	);
 
-	let urm = univariate_round_message_extension_domain::<B128>(
+	let urm = univariate_round_message_extension_domain(
 		log_words,
 		&a_words,
 		&b_words,
 		&big_field_zerocheck_challenges,
 		&prover_message_domain,
+		&compute,
 	);
 	let univariate_challenge = B128::random(&mut rng);
 

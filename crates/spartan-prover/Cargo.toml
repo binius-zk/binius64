@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 binius-alloc = { path = "../alloc" }
+binius-compute = { path = "../compute" }
 binius-compute-fast = { path = "../compute-fast" }
 binius-core = { path = "../core" }
 binius-field = { path = "../field" }

@@ -10,9 +10,7 @@ use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{BinaryField, PackedField};
 use binius_ip_prover::channel::IPProverChannel;
-use binius_math::{
-	BinarySubspace, multilinear::eq::eq_ind_partial_eval, univariate::EvaluationDomain,
-};
+use binius_math::{BinarySubspace, univariate::EvaluationDomain};
 
 use super::{
 	KeyCollection, KeySegment, OperandClaims, PreparedOperandClaims, ShiftOutput,
@@ -20,7 +18,10 @@ use super::{
 	phase_2::run_sumcheck,
 	shift_ind::{ShiftChallengePoint, ShiftIndOutput, ShiftIndSumcheck},
 };
-use crate::chip::witness::{FoldedWitness, FoldedWord};
+use crate::{
+	chip::witness::{FoldedWitness, FoldedWord},
+	tensor_expand_to_host,
+};
 
 /// Proves the batched shift-reduction, collapsing every operation's claims into one.
 ///
@@ -69,7 +70,7 @@ where
 
 	// One batching coefficient per operation, drawn from the channel.
 	// SOUNDNESS: `prepare` draws in the order the verifier draws in; do not reorder it.
-	let prepared = claims.prepare(channel);
+	let prepared = claims.prepare(channel, compute);
 
 	// Phase 1: accumulate the g rows once per key segment. The public words are constants shared
 	// by every instance, so the single-instance builder folds them directly from their bits; the
@@ -106,7 +107,7 @@ where
 	// Phases 2 and 3 bind the two bit indices the shift indicators chain through, working back up
 	// the chain — see the single-instance prover for what each run carries.
 	let inner = ShiftIndSumcheck::<P, _>::new(
-		alloc,
+		compute,
 		&psi,
 		&ShiftChallengePoint::new(&r_j, &inner_shift),
 		g_eval,
@@ -115,7 +116,7 @@ where
 	let inner_output = inner.prove(channel, compute);
 
 	let outer = ShiftIndSumcheck::<P, _>::new(
-		alloc,
+		compute,
 		oblong_weights.as_ref(),
 		&ShiftChallengePoint::new(&inner_output.point, &outer_shift),
 		inner_output.ind_eval * g_eval,
@@ -132,15 +133,15 @@ where
 
 	// Phase 4: the witness folded at the bit position challenge `r_j`, per segment.
 
-	let r_j_tensor = eq_ind_partial_eval::<F>(&r_j);
-	let r_j_weights = <&[F; Word::BITS]>::try_from(r_j_tensor.as_ref())
+	let r_j_tensor = tensor_expand_to_host(compute, &r_j);
+	let r_j_weights = <&[F; Word::BITS]>::try_from(r_j_tensor.as_slice())
 		.expect("r_j has Word::LOG_BITS coordinates");
 	// The public fold is a raw-word fold; the hidden fold contracts the already-oblong bits.
 	let public_folded = compute.exec(compute.fold_words(public_words, r_j_weights));
-	let hidden_folded = folded_witness.fold_bits::<P>(r_j_tensor.as_ref(), alloc);
+	let hidden_folded = folded_witness.fold_bits::<P>(&r_j_tensor, alloc);
 
 	let (public_monster, hidden_monster) = key_collection.build_monster_segments::<F, P, _>(
-		alloc,
+		compute,
 		&prepared,
 		shift_ind_eval,
 		&inner_shift,
@@ -365,8 +366,8 @@ mod tests {
 
 		// The hidden witness folded over instances (one FoldedWord per committed word), and the
 		// public constants.
-		let folded_witness =
-			FoldedWitness::<B128, _>::fold_instances(&table, &r_rho, &GlobalAllocator);
+		let compute = FastCompute::<P>::new();
+		let folded_witness = FoldedWitness::<B128, _>::fold_instances(&table, &r_rho, &compute);
 		let public_words = &cs.constants;
 
 		// The bitand operand evals at (r_z, its prefix of r_x, r_rho), scaled to its padded matrix
@@ -392,7 +393,6 @@ mod tests {
 		.concat();
 
 		// Prove.
-		let compute = FastCompute::<P>::new();
 		let mut prover_transcript = ProverTranscript::<StdChallenger>::default();
 		let prover_output = prove::<B128, P, _, _>(
 			&key_collection,
@@ -533,7 +533,8 @@ mod tests {
 			]
 			.concat(),
 		};
-		let prepared = claims.prepare(&mut ProverTranscript::<StdChallenger>::default());
+		let compute = FastCompute::<B128>::new();
+		let prepared = claims.prepare(&mut ProverTranscript::<StdChallenger>::default(), &compute);
 
 		// The g rows: the public segment folds from raw constant words via the single-instance
 		// builder, the hidden segment from the instance-folded words. The h multilinear comes

@@ -7,7 +7,7 @@ use binius_alloc::{Allocator, VecLike};
 use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{
-	ExtensionField, PackedField,
+	ExtensionField, Field, PackedField,
 	linear_transformation::{
 		BytewiseLookupTransformationFactory, InputWrappingTransformationFactory,
 		LinearTransformationFactory, OutputWrappingTransformationFactory, Transformation,
@@ -19,12 +19,16 @@ use binius_ip_prover::{
 	sumcheck::{bivariate_product_prover, prove_single},
 };
 use binius_math::{
-	FieldBuffer, FieldSlice, FieldVec,
-	inner_product::inner_product_packed,
-	multilinear::eq::{eq_ind_partial_eval, eq_ind_zero, scaled_eq_ind_partial_eval},
-	tensor_algebra::TensorAlgebra,
+	FieldBuffer, FieldSlice, FieldVec, inner_product::inner_product_packed,
+	multilinear::eq::eq_ind_zero, tensor_algebra::TensorAlgebra,
 };
-use binius_utils::{checked_arithmetics::log2_ceil_usize, rayon::prelude::*};
+use binius_utils::{
+	checked_arithmetics::log2_ceil_usize,
+	rayon::{
+		prelude::*,
+		task_size::{IndexedParallelIteratorExt, WorkPerItem},
+	},
+};
 use binius_verifier::{
 	config::{B1, B128, LOG_WORDS_PER_ELEM},
 	protocols::shift::evaluate_words_mle,
@@ -34,6 +38,7 @@ use itertools::izip;
 use crate::{
 	bit_matrix::{ColumnSums, LOG_WEIGHTS_PER_TABLE, RowFoldTables},
 	main_chip::pack_witness,
+	tensor_expand_to_host,
 };
 
 /// Base-2 log of the low-factor length the tensor split targets.
@@ -280,12 +285,27 @@ where
 /// The `2^n` tensor itself is never materialized: both consumers read the factors directly.
 /// The low factor spans one row fold chunk, or the whole point when that is shorter. The scale
 /// enters through the high factor.
-fn expand_tensor_factors(point: &[B128], scale: B128) -> (FieldBuffer<B128>, FieldBuffer<B128>) {
+fn expand_tensor_factors<A, P>(
+	compute: &FastCompute<P, A>,
+	point: &[B128],
+	scale: B128,
+) -> (FieldBuffer<B128>, FieldBuffer<B128>)
+where
+	A: Allocator,
+	P: PackedField<Scalar = B128>,
+{
 	let (point_lo, point_hi) = point.split_at(point.len().min(LOG_SPLIT_BLOCK));
-	(
-		eq_ind_partial_eval::<B128>(point_lo),
-		scaled_eq_ind_partial_eval::<B128>(point_hi, scale),
-	)
+	// `point_lo` has at most `LOG_SPLIT_BLOCK` (= 7) coordinates, so running it sequentially avoids
+	// waking the thread pool for a 128-element expansion.
+	let eq_lo = tensor_expand_to_host(compute, point_lo);
+	let mut eq_hi = tensor_expand_to_host(compute, point_hi);
+	if scale != B128::ONE {
+		eq_hi
+			.par_iter_mut()
+			.with_min_task(WorkPerItem::FieldMuls)
+			.for_each(|elem| *elem *= scale);
+	}
+	(FieldBuffer::new(point_lo.len(), eq_lo), FieldBuffer::new(point_hi.len(), eq_hi))
 }
 
 /// Output of ring-switching prover.
@@ -343,7 +363,7 @@ where
 	let (eval_point_suffix, surplus) = eval_point[log_packing..].split_at(packed_witness.log_len());
 	let surplus_scale = eq_ind_zero(surplus);
 	let (eq_lo, eq_hi) = tracing::debug_span!("Expand evaluation suffix query")
-		.in_scope(|| expand_tensor_factors(eval_point_suffix, surplus_scale));
+		.in_scope(|| expand_tensor_factors(compute, eval_point_suffix, surplus_scale));
 
 	// Ring-switching partial evaluations (Method of Four Russians)
 	let s_hat_v = tracing::debug_span!("Compute ring-switching partial evaluations")
@@ -357,7 +377,8 @@ where
 
 	// Sample row-batching challenges
 	let r_double_prime = channel.sample_many(log_packing);
-	let eq_r_double_prime = eq_ind_partial_eval::<B128>(&r_double_prime);
+	let eq_r_double_prime =
+		FieldBuffer::new(log_packing, tensor_expand_to_host(compute, &r_double_prime));
 
 	// GF(2^128) reduction is F2-linear, so it commutes with XOR.
 	// Summing 128 wide products then reducing once matches reducing each term first.
@@ -616,7 +637,8 @@ mod test {
 		let row_batching_expanded_query: FieldBuffer<F> =
 			eq_ind_partial_eval(&row_batching_challenges);
 
-		let (eq_lo, eq_hi) = expand_tensor_factors(&z_vals, F::ONE);
+		let compute = FastCompute::<F>::new();
+		let (eq_lo, eq_hi) = expand_tensor_factors(&compute, &z_vals, F::ONE);
 		let rs_eq = rs_eq_ind_from_factors::<_, F>(
 			&GlobalAllocator,
 			1 << n_vars_big_field,
@@ -681,7 +703,8 @@ mod test {
 				.map(|&bits_packed| packed_extension::cast_ext::<B1, P>(bits_packed))
 				.collect(),
 		);
-		let (eq_lo, eq_hi) = expand_tensor_factors(suffix, F::ONE);
+		let compute = FastCompute::<P>::new();
+		let (eq_lo, eq_hi) = expand_tensor_factors(&compute, suffix, F::ONE);
 		let s_hat_v = fold_1b_rows_for_b128_split(&mat, &eq_lo, &eq_hi);
 
 		assert_eq!(evaluate_inplace(s_hat_v, prefix), expected);

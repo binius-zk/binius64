@@ -38,6 +38,7 @@ use std::{
 };
 
 use binius_alloc::{Allocator, BufferPool, VecLike};
+use binius_compute::{Column, Compute};
 use binius_compute_fast::FastCompute;
 use binius_field::{BinaryField, Field, PackedField};
 use binius_hash_prover::ParallelHashSuite;
@@ -50,7 +51,6 @@ use binius_ip_prover::{
 use binius_math::{
 	FieldBuffer, FieldSlice, FieldVec,
 	inner_product::inner_product_buffers,
-	multilinear::eq::eq_ind_partial_eval,
 	ntt::{NeighborsLastMultiThread, domain_context::GaoMateerPreExpanded},
 	univariate::evaluate_univariate,
 };
@@ -281,20 +281,21 @@ impl<F: Field> IOPProver<F> {
 		let batched_sum = evaluate_univariate(&mulcheck_evals, &lambda);
 
 		// Compute eq indicator tensor for r_x (shared across all segment evaluations)
-		let r_x_tensor = eq_ind_partial_eval::<F>(&r_x);
+		let r_x_tensor = compute
+			.exec(compute.then(compute.tensor_expand(&r_x), |v| compute.to_host(Column::Owned(v))));
 
 		// Compute rₓ^⊤ (M_A + λ M_B + λ² M_C) x
 		let public_eval = evaluate_wiring_mle_public(
 			cs.mul_constraints(),
 			witness.public(),
 			&lambda,
-			r_x_tensor.as_ref(),
+			&r_x_tensor,
 		);
 
 		// Compute the precommit segment's contribution to the wiring check.
 		// The prover sends this as a scalar; the oracle relation then verifies it.
 		let precommit_wiring_poly =
-			fold_constraints(alloc, &self.precommit_wiring_transpose, lambda, r_x_tensor.as_ref());
+			fold_constraints(alloc, &self.precommit_wiring_transpose, lambda, &r_x_tensor);
 		let precommit_claim = inner_product_buffers(&precommit_packed, &precommit_wiring_poly);
 		channel.send_one(precommit_claim);
 
@@ -302,7 +303,7 @@ impl<F: Field> IOPProver<F> {
 
 		// Fold private wiring constraints
 		let private_wiring_poly =
-			fold_constraints(alloc, &self.private_wiring_transpose, lambda, r_x_tensor.as_ref());
+			fold_constraints(alloc, &self.private_wiring_transpose, lambda, &r_x_tensor);
 
 		// Compute the mask folding polynomial (libra_eval tensor)
 		let n_vars = r_x.len();

@@ -133,7 +133,7 @@ where
 	//
 	// Six columns cannot fill a machine on their own, so each column divides its own chunk axis
 	// rather than the six being run against each other.
-	let folder = WordAxisFolder::<F>::new(&eval_point);
+	let folder = WordAxisFolder::<F>::new(&eval_point, compute);
 	let [
 		a_lo_evals,
 		a_hi_evals,

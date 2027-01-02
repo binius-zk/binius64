@@ -70,7 +70,7 @@ where
 	// SOUNDNESS: this must draw in the same order the verifier draws in.
 	let prepared = {
 		let _scope = tracing::debug_span!("Expand tensor queries").entered();
-		claims.prepare(channel)
+		claims.prepare(channel, compute)
 	};
 
 	// The weights the reduction's first factor carries, one per bit position.
@@ -92,7 +92,7 @@ where
 	//
 	// Phase 2 runs against phase 1's leftover weights, carrying its evaluation as a constant.
 	let inner = ShiftIndSumcheck::<P, _>::new(
-		compute.alloc_ref(),
+		compute,
 		&phase_1_output.psi,
 		&ShiftChallengePoint::new(&phase_1_output.r_j, &phase_1_output.inner),
 		phase_1_output.g_eval,
@@ -104,7 +104,7 @@ where
 	// Its own weights evaluate to a factor the verifier recomputes independently.
 	// So no division is needed between phases.
 	let outer = ShiftIndSumcheck::<P, _>::new(
-		compute.alloc_ref(),
+		compute,
 		oblong_weights.as_ref(),
 		&ShiftChallengePoint::new(&inner_output.point, &phase_1_output.outer),
 		inner_output.ind_eval * phase_1_output.g_eval,

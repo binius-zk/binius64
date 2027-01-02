@@ -231,6 +231,20 @@ fn fast_log_width_boundary() {
 }
 
 #[test]
+fn to_host_parallel_matches_scalar_order() {
+	// 2^17 B128 elements = 2 MiB (4 MiB read+write traffic), crossing the 1 MiB byte-budget floor
+	// so the parallel unpack path is exercised for both owned and borrowed columns.
+	let mut rng = rng();
+	let values = random_scalars::<B128>(&mut rng, 1 << 17);
+	let pool = BufferPool::new();
+	let c = FastCompute::<P, _>::with_allocator(&pool);
+	let buf = c.copy_field_from_host(&values);
+
+	assert_eq!(c.exec(c.to_host(Column::Borrowed(c.as_slice(&buf)))), values);
+	assert_eq!(c.exec(c.to_host(Column::Owned(buf))), values);
+}
+
+#[test]
 #[should_panic(expected = "log_len")]
 fn wrong_length_fast() {
 	let c = FastCompute::<P>::new();

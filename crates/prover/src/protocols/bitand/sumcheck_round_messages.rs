@@ -3,9 +3,11 @@
 
 use std::{array, borrow::Cow, iter};
 
+use binius_alloc::Allocator;
+use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{
-	BinaryField, BinaryField1b as B1, ExtensionField, Field, PackedField, PackedRijndael64x8b,
+	BinaryField, BinaryField1b as B1, ExtensionField, PackedField, PackedRijndael64x8b,
 	Rijndael8b as B8, WideMul, util::expand_subset_sums_array,
 };
 use binius_math::{BinarySubspace, multilinear::eq::eq_ind_partial_eval};
@@ -16,6 +18,7 @@ use binius_verifier::{
 use itertools::izip;
 
 use super::ntt_lookup::NTTLookup;
+use crate::tensor_expand_to_host;
 
 /// Number of big field zerocheck challenges whose equality indicator is expanded per window.
 ///
@@ -94,15 +97,18 @@ const N_FIXED_LARGE_CHALLENGES: usize = 4;
 /// - `big_field_challenges.len() == log_words.saturating_sub(N_FIXED_SMALL_CHALLENGES)`
 /// - `a_words.len() == b_words.len()`
 /// - `a_words.len() <= 1 << log_words`
-pub fn univariate_round_message_extension_domain<F>(
+pub fn univariate_round_message_extension_domain<F, P, A>(
 	log_words: usize,
 	a_words: &[Word],
 	b_words: &[Word],
 	big_field_challenges: &[F],
 	prover_message_domain: &BinarySubspace<B8>,
+	compute: &FastCompute<P, A>,
 ) -> [F; ROWS_PER_HYPERCUBE_VERTEX]
 where
 	F: BinaryField + From<B8>,
+	P: PackedField<Scalar = F>,
+	A: Allocator,
 {
 	const N_FIXED_SMALL_CHALLENGES: usize = PROVER_SMALL_FIELD_ZEROCHECK_CHALLENGES.len();
 
@@ -125,9 +131,9 @@ where
 			.try_into()
 			.expect("PROVER_SMALL_FIELD_ZEROCHECK_CHALLENGES.len() == N_FIXED_SMALL_CHALLENGES");
 
-	let (eq_ind_fixed_large, extra_challenges) = eq_ind_fixed_large(big_field_challenges);
+	let (eq_ind_fixed_large, eq_ind_extra) =
+		expand_big_field_challenges(big_field_challenges, compute);
 	let outer_weight_mul_maps = eq_ind_fixed_large.map(B8ToExtMulMap::new);
-	let eq_ind_extra = eq_ind_partial_eval::<F>(extra_challenges);
 
 	let a_chunks_iter = padded_chunks::<CHUNK_SIZE>(a_words);
 	let b_chunks_iter = padded_chunks::<CHUNK_SIZE>(b_words);
@@ -168,7 +174,7 @@ where
 			}
 			acc
 		})
-		.zip(eq_ind_extra.as_ref())
+		.zip(&eq_ind_extra)
 		.map(|(mut acc, eq_weight)| {
 			for acc_i in &mut acc {
 				*acc_i *= eq_weight;
@@ -186,37 +192,38 @@ where
 		)
 }
 
-/// The equality indicator expansion of the first `N_FIXED_LARGE_CHALLENGES` big field zerocheck
-/// challenges, along with the challenges past them.
+/// The equality indicator expansions of the first `N_FIXED_LARGE_CHALLENGES` big field zerocheck
+/// challenges and of the remaining challenges past them.
 ///
-/// The expansion weights the windows' subchunks, while the extra challenges weight the windows
-/// themselves. A challenge vector shorter than `N_FIXED_LARGE_CHALLENGES` is zero-extended to that
-/// length, which leaves no extra challenges: a column that short occupies a single window, whose
-/// unused index bits are the ones the zero challenges cover.
-fn eq_ind_fixed_large<F: Field>(
+/// The first expansion weights the windows' subchunks, while the extra expansion weights the
+/// windows themselves. A challenge vector shorter than `N_FIXED_LARGE_CHALLENGES` is zero-extended
+/// to that length, which leaves a single window of weight one: a column that short occupies one
+/// window, whose unused index bits are the ones the zero challenges cover.
+fn expand_big_field_challenges<F, P, A>(
 	big_field_challenges: &[F],
-) -> ([F; 1 << N_FIXED_LARGE_CHALLENGES], &[F]) {
+	compute: &FastCompute<P, A>,
+) -> ([F; 1 << N_FIXED_LARGE_CHALLENGES], Vec<F>)
+where
+	F: BinaryField,
+	P: PackedField<Scalar = F>,
+	A: Allocator,
+{
 	if big_field_challenges.len() < N_FIXED_LARGE_CHALLENGES {
-		let eq_ind_fixed_large = eq_ind_partial_eval::<F>(big_field_challenges);
+		let eq_ind_fixed_large = tensor_expand_to_host(compute, big_field_challenges);
 		let mut eq_ind_fixed_large_padded = [F::ZERO; 1 << N_FIXED_LARGE_CHALLENGES];
-		eq_ind_fixed_large_padded[..eq_ind_fixed_large.len()]
-			.copy_from_slice(eq_ind_fixed_large.as_ref());
+		eq_ind_fixed_large_padded[..eq_ind_fixed_large.len()].copy_from_slice(&eq_ind_fixed_large);
 
-		(eq_ind_fixed_large_padded, &[][..])
+		(eq_ind_fixed_large_padded, vec![F::ONE])
 	} else {
 		let (fixed_large_challenges, extra_challenges) =
 			big_field_challenges.split_at(N_FIXED_LARGE_CHALLENGES);
-		let fixed_large_challenges: [_; N_FIXED_LARGE_CHALLENGES] = fixed_large_challenges
-			.try_into()
-			.expect("big_field_challenges.len() >= N_FIXED_LARGE_CHALLENGES");
-
 		let eq_ind_fixed_large: [_; 1 << N_FIXED_LARGE_CHALLENGES] =
-			eq_ind_partial_eval::<F>(&fixed_large_challenges)
-				.as_ref()
+			tensor_expand_to_host(compute, fixed_large_challenges)
 				.try_into()
 				.expect("fixed_large_challenges.len() == N_FIXED_LARGE_CHALLENGES");
+		let eq_ind_extra = tensor_expand_to_host(compute, extra_challenges);
 
-		(eq_ind_fixed_large, extra_challenges)
+		(eq_ind_fixed_large, eq_ind_extra)
 	}
 }
 
@@ -418,12 +425,14 @@ mod test {
 		let verifier_message_domain = prover_message_domain.isomorphic::<B128>();
 
 		// Prover generates first round message
-		let first_round_message_on_ext_domain = univariate_round_message_extension_domain::<B128>(
+		let compute = FastCompute::<B128>::new();
+		let first_round_message_on_ext_domain = univariate_round_message_extension_domain(
 			log_num_words,
 			mlv_1,
 			mlv_2,
 			&big_field_zerocheck_challenges,
 			&prover_message_domain,
+			&compute,
 		);
 
 		let mut first_round_message_coeffs = vec![B128::ZERO; 2 * ROWS_PER_HYPERCUBE_VERTEX];
@@ -445,7 +454,6 @@ mod test {
 			verifier_input_domain.lagrange_evals(&first_sumcheck_challenge),
 		)
 		.unwrap();
-		let compute = FastCompute::<B128>::new();
 		let [folded_first_mle, folded_second_mle, folded_third_mle] = <[_; 3]>::try_from(
 			compute
 				.exec(compute.fold_words_batch(&[mlv_1, mlv_2, mlv_3.as_slice()], &lagrange_evals)),

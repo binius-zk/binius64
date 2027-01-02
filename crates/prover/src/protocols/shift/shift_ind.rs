@@ -13,11 +13,12 @@ use binius_ip_prover::{
 	sumcheck::{ProveSingleOutput, bivariate_product_prover, prove_single},
 };
 use binius_math::{
-	FieldBuffer, FieldVec,
-	inner_product::inner_product,
-	multilinear::eq::{eq_ind_partial_eval, eq_ind_partial_eval_scalars},
+	FieldBuffer, FieldVec, inner_product::inner_product,
+	multilinear::eq::eq_ind_partial_eval_scalars,
 };
 use binius_verifier::protocols::shift::LOG_SHIFT_VARIANT_COUNT;
+
+use crate::tensor_expand_to_host;
 
 /// The number of bit variables a half-word (`*32`) shift variant acts over.
 const HALF_WORD_LOG_BITS: usize = Word::LOG_BITS - 1;
@@ -59,7 +60,10 @@ impl<'a, F: BinaryField> ShiftChallengePoint<'a, F> {
 	/// Builds the shift indicators over the bit index at this point, one scalar per bit index.
 	///
 	/// The variant axis is folded into a single multilinear here.
-	fn indicator(&self) -> Vec<F> {
+	fn indicator<P: PackedField<Scalar = F>, A: Allocator>(
+		&self,
+		compute: &FastCompute<P, A>,
+	) -> Vec<F> {
 		let bit = self.bit;
 		let amount = self.shift.amount.as_slice();
 		let variant = self.shift.variant.as_slice();
@@ -81,13 +85,12 @@ impl<'a, F: BinaryField> ShiftChallengePoint<'a, F> {
 		);
 		let phi32 = partial_eval_phi(&amount[..HALF_WORD_LOG_BITS]);
 		let sign_position32: F = bit[..HALF_WORD_LOG_BITS].iter().copied().product();
-		let same_half = eq_ind_partial_eval::<F>(&bit[HALF_WORD_LOG_BITS..]);
-
-		let variant_tensor = eq_ind_partial_eval::<F>(variant);
+		let same_half = tensor_expand_to_host(compute, &bit[HALF_WORD_LOG_BITS..]);
+		let variant_tensor = tensor_expand_to_host(compute, variant);
 		(0..Word::BITS)
 			.map(|index| {
 				let (half, low) = (index >> HALF_WORD_LOG_BITS, index % (1 << HALF_WORD_LOG_BITS));
-				let same_half = same_half.as_ref()[half];
+				let same_half = same_half[half];
 				// The eight indicators at this bit index, one per shift variant.
 				let shift_inds = ShiftVariant::ALL.map(|shift_variant| match shift_variant {
 					ShiftVariant::Sll => sigma_transpose[index],
@@ -101,7 +104,7 @@ impl<'a, F: BinaryField> ShiftChallengePoint<'a, F> {
 					}
 					ShiftVariant::Rotr32 => same_half * (sigma32[low] + sigma32_prime[low]),
 				});
-				inner_product(shift_inds, variant_tensor.as_ref().iter().copied())
+				inner_product(shift_inds, variant_tensor.iter().copied())
 			})
 			.collect()
 	}
@@ -176,10 +179,15 @@ impl<F: BinaryField, P: PackedField<Scalar = F>, A: Allocator> ShiftIndSumcheck<
 	/// # Panics
 	///
 	/// Panics unless the weights hold one entry per bit position of a word.
-	pub fn new(alloc: &A, weights: &[F], point: &ShiftChallengePoint<'_, F>, g_eval: F) -> Self {
+	pub fn new(
+		compute: &FastCompute<P, A>,
+		weights: &[F],
+		point: &ShiftChallengePoint<'_, F>,
+		g_eval: F,
+	) -> Self {
 		assert_eq!(weights.len(), Word::BITS, "the weights are indexed by bit position");
 
-		let shift_ind = point.indicator();
+		let shift_ind = point.indicator(compute);
 
 		// Folding the constant into one of the two factors makes the pair sum to the incoming
 		// claim, so the standard bivariate-product prover emits the right rounds.
@@ -188,6 +196,7 @@ impl<F: BinaryField, P: PackedField<Scalar = F>, A: Allocator> ShiftIndSumcheck<
 			.map(|&weight| weight * g_eval)
 			.collect::<Vec<_>>();
 		let beta = inner_product(scaled_weights.iter().copied(), shift_ind.iter().copied());
+		let alloc = compute.alloc_ref();
 
 		Self {
 			scaled_weights: FieldBuffer::from_values_in(alloc, &scaled_weights),
@@ -457,7 +466,8 @@ mod tests {
 
 		let shift = ShiftChallenge::new(amount.clone(), variant.clone());
 		let point = ShiftChallengePoint::new(&bit, &shift);
-		let shift_ind = point.indicator();
+		let compute = FastCompute::<B128>::new();
+		let shift_ind = point.indicator(&compute);
 		let variant_tensor = eq_ind_partial_eval_scalars(&variant);
 
 		for (index, &value) in shift_ind.iter().enumerate() {
@@ -476,7 +486,6 @@ mod tests {
 	/// scaled by the constant it carries.
 	#[test]
 	fn claimed_sum_is_the_weighted_indicator_sum() {
-		use binius_alloc::GlobalAllocator;
 		use binius_field::{PackedGhash2x128b, Random, Rijndael8b};
 
 		type P = PackedGhash2x128b;
@@ -492,9 +501,10 @@ mod tests {
 		let l_tilde = subspace.lagrange_evals(&r_zhat_prime);
 		let shift = ShiftChallenge::new(amount, variant);
 		let point = ShiftChallengePoint::new(&bit, &shift);
-		let sumcheck = ShiftIndSumcheck::<P, _>::new(&GlobalAllocator, &l_tilde, &point, g_eval);
+		let compute = FastCompute::<P>::new();
+		let sumcheck = ShiftIndSumcheck::<P, _>::new(&compute, &l_tilde, &point, g_eval);
 
-		let expected = g_eval * inner_product(l_tilde, point.indicator());
+		let expected = g_eval * inner_product(l_tilde, point.indicator(&compute));
 		assert_eq!(sumcheck.beta(), expected);
 	}
 }

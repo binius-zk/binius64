@@ -18,11 +18,12 @@
 //! [Soukhanov25]: <https://eprint.iacr.org/2025/946>
 
 use binius_alloc::Allocator;
+use binius_compute::Compute;
 use binius_compute_fast::FastCompute;
 use binius_field::{BinaryField, Divisible, PackedField};
 use binius_ip_prover::logup_star::{self as reduction, LogupTableOutput, witness};
 pub use binius_ip_prover::logup_star::{Looker, TableLookup};
-use binius_math::{FieldBuffer, multilinear::eq::eq_ind_partial_eval_in};
+use binius_math::FieldBuffer;
 use itertools::izip;
 
 use crate::channel::IOPProverChannel;
@@ -123,9 +124,17 @@ where
 	//
 	// A table's own point is the first m coordinates of the shared reduced point.
 	let _open_guard = tracing::debug_span!("Open pushforward relations").entered();
-	for (oracle, table, table_output) in izip!(oracles, &tables, &output.tables) {
-		let m = table.table.log_len();
-		let transparent = eq_ind_partial_eval_in::<A, P>(alloc, &output.table_eval_point[..m]);
+	let transparents = compute.exec(
+		compute.join_all(
+			tables
+				.iter()
+				.map(|table| {
+					compute.tensor_expand(&output.table_eval_point[..table.table.log_len()])
+				})
+				.collect(),
+		),
+	);
+	for (oracle, transparent, table_output) in izip!(oracles, transparents, &output.tables) {
 		channel.prove_oracle_relation(oracle, transparent, table_output.pushforward_claim);
 	}
 
@@ -215,8 +224,16 @@ where
 	// weighs Y against a copy of the table drawn from the caller's allocator, since the channel
 	// owns its transparents until the opening runs.
 	let _open_guard = tracing::debug_span!("Open pushforward relations").entered();
-	for (oracle, table, open) in izip!(oracles, &tables, &output.tables) {
-		let leaf_eq = eq_ind_partial_eval_in::<A, P>(alloc, &open.pushforward_eval_point);
+	let leaf_eqs = compute.exec(
+		compute.join_all(
+			output
+				.tables
+				.iter()
+				.map(|open| compute.tensor_expand(&open.pushforward_eval_point))
+				.collect(),
+		),
+	);
+	for (oracle, table, open, leaf_eq) in izip!(oracles, &tables, &output.tables, leaf_eqs) {
 		channel.prove_oracle_relation(oracle.clone(), leaf_eq, open.pushforward_eval_claim);
 		channel.prove_oracle_relation(
 			oracle,

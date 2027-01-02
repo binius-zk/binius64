@@ -3,14 +3,11 @@
 use std::iter;
 
 use binius_alloc::{Allocator, VecLike};
+use binius_compute::Compute;
 use binius_compute_fast::FastCompute;
-use binius_field::{Field, PackedField};
+use binius_field::{BinaryField, Field, PackedField};
 use binius_ip::{mlecheck, prodcheck::MultilinearEvalClaim};
-use binius_math::{
-	FieldBuffer, FieldVec,
-	line::extrapolate_line,
-	multilinear::eq::{eq_ind_partial_eval, eq_one_var},
-};
+use binius_math::{FieldBuffer, FieldVec, line::extrapolate_line, multilinear::eq::eq_one_var};
 use binius_utils::rayon::{
 	prelude::*,
 	task_size::{IndexedParallelIteratorExt, WorkPerItem},
@@ -291,7 +288,7 @@ pub struct BatchProveOutput<F> {
 /// $$
 /// \hat{f}(Y_0, \ldots, Y_{k-1}, X_0, \ldots, X_{m-1}) = \sum_{i \in B_k} \textsf{eq}(i; Y) f_i(X).
 /// $$
-pub fn batch_prove<'a, A: Allocator, F: Field, P: PackedField<Scalar = F>>(
+pub fn batch_prove<'a, A: Allocator, F: BinaryField, P: PackedField<Scalar = F>>(
 	provers: Vec<ProdcheckProver<'a, A, P>>,
 	claimed_products: Vec<F>,
 	selector_point: Vec<F>,
@@ -327,7 +324,7 @@ pub fn batch_prove<'a, A: Allocator, F: Field, P: PackedField<Scalar = F>>(
 }
 
 #[allow(clippy::type_complexity)]
-fn batch_prove_layer<'a, A: Allocator, F: Field, P: PackedField<Scalar = F>>(
+fn batch_prove_layer<'a, A: Allocator, F: BinaryField, P: PackedField<Scalar = F>>(
 	provers: Vec<ProdcheckProver<'a, A, P>>,
 	claimed_products: Vec<F>,
 	eval_point: &[F],
@@ -363,7 +360,7 @@ fn batch_prove_layer<'a, A: Allocator, F: Field, P: PackedField<Scalar = F>>(
 /// # Returns
 ///
 /// Each instance's claim on the next layer, in input order, and the reduced evaluation point.
-fn prove_layer_rounds<A: Allocator, F: Field, P: PackedField<Scalar = F>>(
+fn prove_layer_rounds<A: Allocator, F: BinaryField, P: PackedField<Scalar = F>>(
 	mut layer_provers: Vec<impl MleCheckProver<F>>,
 	eval_point: &[F],
 	k: usize,
@@ -376,7 +373,7 @@ fn prove_layer_rounds<A: Allocator, F: Field, P: PackedField<Scalar = F>>(
 	let (outer_coords, inner_coords) = eval_point.split_at(k);
 
 	// Compute eq weights for batching: eq(i, outer_coords) for all i in B_k.
-	let eq_weights = eq_ind_partial_eval::<F>(outer_coords);
+	let eq_weights = compute.exec(compute.tensor_expand(outer_coords));
 
 	// Content rounds: individual provers operate independently.
 	let mut challenges = Vec::with_capacity(eval_point.len());
@@ -426,8 +423,8 @@ fn prove_layer_rounds<A: Allocator, F: Field, P: PackedField<Scalar = F>>(
 	vals_1.resize(1 << k, F::ZERO);
 
 	// Compute eval from buffers: sum_v eq(v, outer_coords) * vals_0[v] * vals_1[v].
-	let eval = izip!(&vals_0, &vals_1, eq_weights.as_ref())
-		.map(|(&v0, &v1, &eq_i)| v0 * v1 * eq_i)
+	let eval = izip!(&vals_0, &vals_1, eq_weights.iter_scalars())
+		.map(|(&v0, &v1, eq_i)| v0 * v1 * eq_i)
 		.sum();
 
 	// Selector rounds: pack eval pairs straight into allocator buffers and use a single prover.
@@ -530,7 +527,7 @@ pub fn batch_prove_unequal_depths<'a, A, F, P, Channel>(
 ) -> BatchProveUnequalDepthsOutput<F, impl MleCheckProver<F> + use<'a, A, F, P, Channel>>
 where
 	A: Allocator,
-	F: Field,
+	F: BinaryField,
 	P: PackedField<Scalar = F>,
 	Channel: IPProverChannel<F>,
 {
@@ -849,7 +846,10 @@ mod tests {
 	/// # Arguments
 	/// * `n_layers` - Number of product reduction layers (= variables per witness)
 	/// * `n_provers` - Number of provers to batch
-	fn test_batch_prove_verify_helper<P: PackedField>(n_layers: usize, n_provers: usize) {
+	fn test_batch_prove_verify_helper<P: PackedField<Scalar: BinaryField>>(
+		n_layers: usize,
+		n_provers: usize,
+	) {
 		let mut rng = StdRng::seed_from_u64(42);
 		let compute = FastCompute::<P>::new();
 
@@ -964,7 +964,7 @@ mod tests {
 	/// * `n_provers` - Number of provers to batch
 	/// * `content_len` - Number of variables of the product multilinear (witness has log_len =
 	///   content_len + n_layers)
-	fn test_batch_prove_with_content_helper<P: PackedField>(
+	fn test_batch_prove_with_content_helper<P: PackedField<Scalar: BinaryField>>(
 		n_layers: usize,
 		n_provers: usize,
 		content_len: usize,
@@ -1083,7 +1083,7 @@ mod tests {
 
 	/// Proves a batch of unequal-depth trees against the depth-oblivious verifier, then unpads each
 	/// tree's leaf claim and checks it against that tree's own witness.
-	fn test_unequal_depths_helper<P: PackedField>(depths: &[usize]) {
+	fn test_unequal_depths_helper<P: PackedField<Scalar: BinaryField>>(depths: &[usize]) {
 		let mut rng = StdRng::seed_from_u64(11);
 		let compute = FastCompute::<P>::new();
 

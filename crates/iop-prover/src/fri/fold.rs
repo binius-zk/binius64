@@ -3,11 +3,13 @@
 
 use std::{iter, mem, ops::Deref};
 
+use binius_alloc::Allocator;
+use binius_compute::Compute;
+use binius_compute_fast::FastCompute;
 use binius_field::{BinaryField, Field, PackedField};
 use binius_iop::fri::{FRIParams, fold::fold_chunk};
 use binius_math::{
-	FieldBuffer, FieldSlice, inner_product::inner_product_buffers,
-	multilinear::eq::eq_ind_partial_eval, ntt::AdditiveNTT,
+	FieldBuffer, FieldSlice, inner_product::inner_product_buffers, ntt::AdditiveNTT,
 };
 use binius_utils::{checked_arithmetics::log2_ceil_usize, rayon::prelude::*};
 use tracing::instrument;
@@ -184,8 +186,11 @@ where
 	/// As a memory efficient optimization, this method may not actually do the folding, but instead
 	/// accumulate the folding challenge for processing at a later time. This saves us from storing
 	/// intermediate folded codewords.
-	pub fn execute_fold_round<Channel>(&mut self, channel: &mut Channel)
-	where
+	pub fn execute_fold_round<Channel, A: Allocator>(
+		&mut self,
+		channel: &mut Channel,
+		compute: &FastCompute<P, A>,
+	) where
 		Channel: MerkleIPProverChannel<F, Commitment = C>,
 	{
 		if !self.is_commitment_round() {
@@ -210,7 +215,7 @@ where
 				// single codeword with the same block length, and turn them into a batched
 				// Brakedown query oracle.
 				let challenges = mem::take(&mut self.unprocessed_challenges);
-				let (folded_codeword, first_oracle) = folder.fold(&challenges);
+				let (folded_codeword, first_oracle) = folder.fold(&challenges, compute);
 
 				let next_arity = self.params.fold_arities().first().copied();
 				let last_commitment = self.commit_round(channel, &folded_codeword, next_arity);
@@ -479,10 +484,14 @@ impl<F: Field, P: PackedField<Scalar = F>, C, Data: Deref<Target = [P]>>
 		max_folder_log_len + log_folders
 	}
 
-	pub fn fold(
+	pub fn fold<A: Allocator>(
 		self,
 		challenges: &[F],
-	) -> (FieldBuffer<F>, BatchBrakedownOracleProver<P, C, Data>) {
+		compute: &FastCompute<P, A>,
+	) -> (FieldBuffer<F>, BatchBrakedownOracleProver<P, C, Data>)
+	where
+		F: BinaryField,
+	{
 		// The first-fold challenge slice is `[early ++ outer ++ later]`: `max_early` early
 		// within-oracle batch challenges, then `log_n_oracles` outer oracle-combine challenges,
 		// then `max_later` later within-oracle batch challenges.
@@ -503,7 +512,7 @@ impl<F: Field, P: PackedField<Scalar = F>, C, Data: Deref<Target = [P]>>
 		let early_challenges = &challenges[..max_early];
 		let outer_challenges = &challenges[max_early..max_early + log_n_oracles];
 		let later_challenges = &challenges[max_early + log_n_oracles..];
-		let outer_tensor = eq_ind_partial_eval::<F>(outer_challenges);
+		let outer_tensor = compute.exec(compute.tensor_expand(outer_challenges));
 
 		// The combined codeword is the largest buffer of the fold phase.
 		// It starts uninitialized, and the first oracle writes it rather than adding into it.
@@ -513,7 +522,8 @@ impl<F: Field, P: PackedField<Scalar = F>, C, Data: Deref<Target = [P]>>
 		let mut values = Vec::<F>::with_capacity(code_len);
 		let mut oracles = Vec::with_capacity(self.folders.len());
 
-		for (index, (folder, &scalar)) in iter::zip(self.folders, outer_tensor.as_ref()).enumerate()
+		for (index, (folder, scalar)) in
+			iter::zip(self.folders, outer_tensor.iter_scalars()).enumerate()
 		{
 			let ProxTestFolder {
 				log_early_batch_size,
@@ -537,7 +547,7 @@ impl<F: Field, P: PackedField<Scalar = F>, C, Data: Deref<Target = [P]>>
 			// (lifted) output entry with a single pass over the `2^log_batch_size`-element tensor.
 			// A single oracle carries no outer challenges, so its entry is one.
 			// The pass is then a multiply by one at every element, and is skipped.
-			let mut tensor = eq_ind_partial_eval::<P>(&fold_challenges);
+			let mut tensor = compute.exec(compute.tensor_expand(&fold_challenges));
 			if scalar != F::ONE {
 				let scalar_broadcast = P::broadcast(scalar);
 				for packed in tensor.as_mut() {
@@ -550,12 +560,13 @@ impl<F: Field, P: PackedField<Scalar = F>, C, Data: Deref<Target = [P]>>
 			// entry's `2^log_lift` contiguous copies in the combined codeword (the Reed-Solomon
 			// codeword duplication identity: `combined[j] += folded[j >> log_lift]`).
 			// No temporary buffer; `1 << log_lift` is `1` when there is no lifting.
+			let tensor_view = tensor.as_view();
 			if index == 0 {
 				values.spare_capacity_mut()[..code_len]
 					.par_chunks_mut(1 << log_lift)
 					.zip(codeword.par_chunks(log_batch_size))
 					.for_each(|(copies, chunk)| {
-						let value = inner_product_buffers(&chunk, &tensor);
+						let value = inner_product_buffers(&chunk, &tensor_view);
 						for acc in copies {
 							acc.write(value);
 						}
@@ -575,7 +586,7 @@ impl<F: Field, P: PackedField<Scalar = F>, C, Data: Deref<Target = [P]>>
 					.par_chunks_mut(1 << log_lift)
 					.zip(codeword.par_chunks(log_batch_size))
 					.for_each(|(copies, chunk)| {
-						let value = inner_product_buffers(&chunk, &tensor);
+						let value = inner_product_buffers(&chunk, &tensor_view);
 						for acc in copies {
 							*acc += value;
 						}
@@ -595,6 +606,7 @@ mod tests {
 	use binius_field::Ghash128b as B128;
 	use binius_math::{
 		BinarySubspace,
+		multilinear::eq::eq_ind_partial_eval,
 		ntt::{NeighborsLastReference, domain_context::GenericOnTheFly},
 		test_utils::{random_field_buffer, random_scalars},
 	};

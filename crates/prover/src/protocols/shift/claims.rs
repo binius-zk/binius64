@@ -11,18 +11,19 @@
 
 use std::iter;
 
+use binius_alloc::Allocator;
+use binius_compute_fast::FastCompute;
 use binius_core::constraint_system::ConstraintSystem;
-use binius_field::Field;
+use binius_field::{BinaryField, Field, PackedField};
 use binius_ip_prover::channel::IPProverChannel;
-use binius_math::{
-	inner_product::inner_product,
-	multilinear::eq::{eq_ind_partial_eval, eq_ind_partial_eval_scalars},
-};
+use binius_math::{inner_product::inner_product, multilinear::eq::eq_ind_partial_eval_scalars};
 use binius_utils::checked_arithmetics::log2_ceil_usize;
 use binius_verifier::{
 	protocols::{rerand::RerandOutput, zero},
 	reduction::{BINMUL_ARITY, INTMUL_ARITY, OPERATION_ARITIES, ZERO_ARITY, padding_scales},
 };
+
+use crate::tensor_expand_to_host;
 
 /// The operand evaluation claims of every operation, as the shift reduction receives them.
 #[derive(Debug, Clone)]
@@ -114,18 +115,29 @@ impl<F: Field> OperandClaims<F> {
 	/// # Arguments
 	///
 	/// - `channel`: the transcript the batching challenges are drawn from.
-	pub fn prepare(self, channel: &mut impl IPProverChannel<F>) -> PreparedOperandClaims<F> {
+	/// - `compute`: the compute backend expanding the constraint point tensor.
+	pub fn prepare<P, A>(
+		self,
+		channel: &mut impl IPProverChannel<F>,
+		compute: &FastCompute<P, A>,
+	) -> PreparedOperandClaims<F>
+	where
+		F: BinaryField,
+		P: PackedField<Scalar = F>,
+		A: Allocator,
+	{
 		let operand_batch_challenges = channel.sample_many(log2_ceil_usize(self.evals.len()));
 		let operand_weights = eq_ind_partial_eval_scalars(&operand_batch_challenges);
 		let batched_eval = inner_product(
 			self.evals.iter().copied(),
 			operand_weights[..self.evals.len()].iter().copied(),
 		);
+		let r_x_tensor = tensor_expand_to_host(compute, &self.r_x);
 
 		PreparedOperandClaims {
 			batched_eval,
 			r_zhat_prime: self.r_zhat_prime,
-			r_x_tensor: eq_ind_partial_eval::<F>(&self.r_x).into_inner(),
+			r_x_tensor,
 			operand_weights,
 		}
 	}
@@ -180,12 +192,13 @@ mod tests {
 			eq_ind_partial_eval_scalars::<B128>(&expected.sample_many(log2_ceil_usize(n)));
 
 		let mut channel = ProverTranscript::<StdChallenger>::default();
+		let compute = FastCompute::<B128>::new();
 		let prepared = OperandClaims {
 			r_x: Vec::new(),
 			r_zhat_prime: B128::ZERO,
 			evals: evals.clone(),
 		}
-		.prepare(&mut channel);
+		.prepare(&mut channel, &compute);
 
 		// The two stay in lockstep only if `prepare` drew exactly those and no more.
 		assert_eq!(

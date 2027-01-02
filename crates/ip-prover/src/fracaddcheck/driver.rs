@@ -5,12 +5,11 @@
 use std::iter;
 
 use binius_alloc::Allocator;
+use binius_compute::Compute;
 use binius_compute_fast::FastCompute;
-use binius_field::{Field, PackedField};
+use binius_field::{BinaryField, Field, PackedField};
 use binius_ip::{mlecheck, sumcheck::RoundCoeffs};
-use binius_math::{
-	FieldBuffer, FieldVec, line::extrapolate_line, multilinear::eq::eq_ind_partial_eval,
-};
+use binius_math::{FieldBuffer, FieldSlice, FieldVec, line::extrapolate_line};
 use binius_utils::rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
 use itertools::izip;
 
@@ -60,7 +59,7 @@ fn reduce_layer<A, F, P, MP>(
 ) -> (Vec<Fraction<F>>, Vec<F>)
 where
 	A: Allocator,
-	F: Field,
+	F: BinaryField,
 	P: PackedField<Scalar = F>,
 	MP: MleCheckProver<F> + Send,
 {
@@ -68,7 +67,7 @@ where
 	let (outer_coords, inner_coords) = eval_point.split_at(k);
 
 	// eq weights for batching over instances: eq(i, outer_coords) for all i in B_k.
-	let eq_weights = eq_ind_partial_eval::<F>(outer_coords);
+	let eq_weights = compute.exec(compute.tensor_expand(outer_coords));
 
 	let batch_coeff = channel.sample();
 
@@ -76,7 +75,7 @@ where
 
 	prove_content_rounds(
 		&mut layer_provers,
-		eq_weights.as_ref(),
+		eq_weights.as_view(),
 		inner_coords.len(),
 		batch_coeff,
 		&mut challenges,
@@ -89,7 +88,7 @@ where
 	let merged_evals = prove_selector_rounds(
 		compute,
 		selector_columns,
-		eq_weights.as_ref(),
+		eq_weights.as_view(),
 		outer_coords,
 		batch_coeff,
 		&mut challenges,
@@ -111,18 +110,19 @@ where
 /// A constant composition has that same constant as its round polynomial.
 /// So a padding slot's claims stay (0, 1) through every fold.
 /// It contributes `eq_i * batch_coeff` to each round polynomial's constant coefficient.
-fn prove_content_rounds<F, MP>(
+fn prove_content_rounds<F, P, MP>(
 	layer_provers: &mut [MP],
-	eq_weights: &[F],
+	eq_weights: FieldSlice<'_, P>,
 	n_rounds: usize,
 	batch_coeff: F,
 	challenges: &mut Vec<F>,
 	channel: &mut impl IPProverChannel<F>,
 ) where
 	F: Field,
+	P: PackedField<Scalar = F>,
 	MP: MleCheckProver<F> + Send,
 {
-	let pad_eq_sum: F = eq_weights[layer_provers.len()..].iter().copied().sum();
+	let pad_eq_sum: F = eq_weights.iter_scalars().skip(layer_provers.len()).sum();
 
 	for _round in 0..n_rounds {
 		// The instances are independent within a round, so their polynomials compute in parallel.
@@ -134,8 +134,8 @@ fn prove_content_rounds<F, MP>(
 			.collect();
 
 		// Weight instance j's polynomial by eq_j and sum, in instance order.
-		let real_coeffs: RoundCoeffs<F> = iter::zip(per_instance, eq_weights)
-			.map(|(coeffs, &eq_i)| coeffs * eq_i)
+		let real_coeffs: RoundCoeffs<F> = iter::zip(per_instance, eq_weights.iter_scalars())
+			.map(|(coeffs, eq_i)| coeffs * eq_i)
 			.sum();
 		let round_coeffs = real_coeffs + &RoundCoeffs(vec![pad_eq_sum * batch_coeff]);
 
@@ -213,7 +213,7 @@ where
 fn prove_selector_rounds<'a, A, F, P>(
 	compute: &'a FastCompute<P, A>,
 	columns: [FieldVec<P, A>; 4],
-	eq_weights: &[F],
+	eq_weights: FieldSlice<'_, P>,
 	outer_coords: &[F],
 	batch_coeff: F,
 	challenges: &mut Vec<F>,
@@ -232,13 +232,14 @@ where
 		num_1s.iter_scalars(),
 		den_0s.iter_scalars(),
 		den_1s.iter_scalars(),
-		eq_weights
+		eq_weights.iter_scalars()
 	)
-	.map(|(n0, n1, d0, d1, &eq_i)| eq_i * (n0 * d1 + n1 * d0))
+	.map(|(n0, n1, d0, d1, eq_i)| eq_i * (n0 * d1 + n1 * d0))
 	.sum();
-	let den_eval: F = izip!(den_0s.iter_scalars(), den_1s.iter_scalars(), eq_weights)
-		.map(|(d0, d1, &eq_i)| eq_i * (d0 * d1))
-		.sum();
+	let den_eval: F =
+		izip!(den_0s.iter_scalars(), den_1s.iter_scalars(), eq_weights.iter_scalars())
+			.map(|(d0, d1, eq_i)| eq_i * (d0 * d1))
+			.sum();
 
 	// The columns are freshly packed for this check, so the store owns them directly.
 	let mut selector_store = MleStore::new(k, compute.alloc_ref());
@@ -347,7 +348,7 @@ pub fn batch_prove_unequal_depths<'a, A, F, P>(
 ) -> BatchProveOutput<F>
 where
 	A: Allocator,
-	F: Field,
+	F: BinaryField,
 	P: PackedField<Scalar = F>,
 {
 	assert!(!provers.is_empty()); // precondition
@@ -390,7 +391,7 @@ mod tests {
 	use binius_ip::fracaddcheck;
 	use binius_math::{
 		inner_product::inner_product,
-		multilinear::evaluate::evaluate,
+		multilinear::{eq::eq_ind_partial_eval, evaluate::evaluate},
 		test_utils::{Packed128b, random_field_buffer, random_scalars},
 	};
 	use binius_transcript::{ProverTranscript, fiat_shamir::HasherChallenger};
@@ -450,7 +451,10 @@ mod tests {
 
 	/// Proves a batch of unequal-depth trees against the depth-oblivious verifier, then unpads each
 	/// tree's leaf claims and checks them against that tree's own witness.
-	fn test_unequal_depths_helper<P: PackedField>(depths: &[usize], seed: u64) {
+	fn test_unequal_depths_helper<P: PackedField<Scalar: BinaryField>>(
+		depths: &[usize],
+		seed: u64,
+	) {
 		let mut rng = StdRng::seed_from_u64(seed);
 		let compute = FastCompute::<P>::new();
 
