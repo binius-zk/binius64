@@ -2,9 +2,11 @@
 
 //! A dense multilinear held as a product of factors over disjoint runs of variables.
 
-use binius_alloc::BufferData;
-use binius_field::{Field, PackedField};
-use binius_math::{FieldBuffer, multilinear::fold::fold_highest_var_inplace};
+use binius_alloc::{Allocator, BufferData};
+use binius_compute::{Column, Compute};
+use binius_compute_fast::FastCompute;
+use binius_field::{BinaryField, Field, PackedField};
+use binius_math::FieldBuffer;
 
 /// A multilinear that factorizes across disjoint runs of its variables.
 ///
@@ -41,7 +43,7 @@ use binius_math::{FieldBuffer, multilinear::fold::fold_highest_var_inplace};
 /// // A weight over an operand axis, a shift axis, and a value axis.
 /// let mut weight = FactoredMultilinear::new(vec![operand, shift, value]);
 /// let at_index = weight.get(index);
-/// weight.fold_highest_var(challenge);
+/// weight.fold_highest_var(&compute, challenge);
 /// ```
 /// Where the factors' packed words live.
 ///
@@ -115,6 +117,28 @@ impl<P: PackedField, Data: BufferData<P>> FactoredMultilinear<P, Data> {
 		value
 	}
 
+	/// Removes and returns the factor owning the highest free variables.
+	///
+	/// # Panics
+	///
+	/// Panics if no variable is free.
+	pub(super) fn pop_top_factor(&mut self) -> FieldBuffer<P, Data> {
+		self.factors
+			.pop()
+			.expect("precondition: at least one variable must be free")
+	}
+
+	/// Restores a folded top factor, collapsing it into the bound product when no variables
+	/// remain.
+	pub(super) fn push_top_factor(&mut self, factor: FieldBuffer<P, Data>) {
+		// A factor down to a single value is no longer an axis, so it moves into the bound product.
+		if factor.log_len() == 0 {
+			self.bound *= factor.get(0);
+		} else {
+			self.factors.push(factor);
+		}
+	}
+
 	/// Fixes the highest free variable to a value.
 	///
 	/// The highest variable belongs to the last factor, so that is the factor this folds.
@@ -123,25 +147,23 @@ impl<P: PackedField, Data: BufferData<P>> FactoredMultilinear<P, Data> {
 	/// # Panics
 	///
 	/// Panics if no variable is free.
-	pub fn fold_highest_var(&mut self, challenge: P::Scalar) {
-		let factor = self
-			.factors
-			.last_mut()
-			.expect("precondition: at least one variable must be free");
-		fold_highest_var_inplace(factor, challenge);
-
-		// A factor down to a single value is no longer an axis, so it leaves the list.
-		if factor.log_len() == 0 {
-			self.bound *= factor.get(0);
-			self.factors.pop();
-		}
+	pub fn fold_highest_var<A>(&mut self, compute: &FastCompute<P, A>, challenge: P::Scalar)
+	where
+		P::Scalar: BinaryField,
+		A: Allocator<Vec<P> = Data>,
+		Data: Send,
+	{
+		let factor = self.pop_top_factor();
+		let factor = compute.exec(compute.fold_highest_var(Column::Owned(factor), challenge));
+		self.push_top_factor(factor);
 	}
 }
 
 #[cfg(test)]
 mod tests {
-	use binius_alloc::GlobalAllocator;
+	use binius_alloc::BufferPool;
 	use binius_field::{Ghash128b, PackedGhash1x128b, Random, arch::OptimalPackedB128};
+	use binius_math::multilinear::fold::fold_highest_var_inplace;
 	use proptest::prelude::*;
 	use rand::{SeedableRng, prelude::StdRng};
 
@@ -219,8 +241,9 @@ mod tests {
 		let mut reference = materialize(&factors);
 		assert_eq!(factored.n_vars(), 4);
 
+		let compute = FastCompute::<P>::new();
 		let challenge = Ghash128b::random(&mut rng);
-		factored.fold_highest_var(challenge);
+		factored.fold_highest_var(&compute, challenge);
 		fold_highest_var_inplace(&mut reference, challenge);
 
 		// The one-variable top factor is gone, so its value now rides the bound product.
@@ -247,7 +270,9 @@ mod tests {
 		// Folding both and comparing at every step is what shows the storage is invisible.
 		type P = PackedGhash1x128b;
 		let mut rng = StdRng::seed_from_u64(23);
-		let alloc = GlobalAllocator;
+		let pool = BufferPool::new();
+		let heap_compute = FastCompute::<P>::new();
+		let arena_compute = FastCompute::<P, _>::with_allocator(&pool);
 
 		let shape = [2usize, 1];
 		let scalars = shape
@@ -267,7 +292,7 @@ mod tests {
 		let mut arena = FactoredMultilinear::new(
 			scalars
 				.iter()
-				.map(|values| FieldBuffer::<P>::from_values_in(&alloc, values)),
+				.map(|values| FieldBuffer::<P, _>::from_values_in(&&pool, values)),
 		);
 
 		assert_eq!(arena.n_vars(), heap.n_vars());
@@ -278,8 +303,8 @@ mod tests {
 				assert_eq!(arena.get(index), heap.get(index), "index {index}");
 			}
 			let challenge = Ghash128b::random(&mut rng);
-			heap.fold_highest_var(challenge);
-			arena.fold_highest_var(challenge);
+			heap.fold_highest_var(&heap_compute, challenge);
+			arena.fold_highest_var(&arena_compute, challenge);
 		}
 		assert_eq!(arena.get(0), heap.get(0));
 	}
@@ -307,10 +332,11 @@ mod tests {
 				prop_assert_eq!(factored.get(index), reference.get(index));
 			}
 
+			let compute = FastCompute::<P>::new();
 			// Bind every variable, comparing after each one.
 			while factored.n_vars() > 0 {
 				let challenge = Ghash128b::random(&mut rng);
-				factored.fold_highest_var(challenge);
+				factored.fold_highest_var(&compute, challenge);
 				fold_highest_var_inplace(&mut reference, challenge);
 
 				prop_assert_eq!(factored.n_vars(), reference.log_len());

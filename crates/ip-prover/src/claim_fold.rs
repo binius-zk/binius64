@@ -122,7 +122,8 @@ where
 
 	// One prover over all of them, so the entry list is stored once and folded once.
 	// A prover per claim would hold a copy each, and fold every copy every round.
-	let prover = SparseMultiDenseProductSumcheckProver::new(entries.to_vec(), weights, &sums);
+	let prover =
+		SparseMultiDenseProductSumcheckProver::new(compute, entries.to_vec(), weights, &sums);
 	let output = batch_prove(vec![prover], channel);
 
 	// The evaluations lead with the tensor's, shared by every claim, then one weight's per claim.

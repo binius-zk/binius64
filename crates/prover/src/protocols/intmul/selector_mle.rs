@@ -4,6 +4,7 @@
 use std::iter;
 
 use binius_alloc::Allocator;
+use binius_compute::{Column, Compute};
 use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{BinaryField, Field, PackedField, WideMul};
@@ -12,7 +13,7 @@ use binius_ip_prover::sumcheck::{
 	common::SumcheckProver, eq_tracker::ChunkedEqTracker, round_evals::RoundEvals,
 	round_state::RoundState,
 };
-use binius_math::{FieldBuffer, FieldVec, multilinear::fold::fold_highest_var_inplace};
+use binius_math::{FieldBuffer, FieldVec};
 use binius_utils::rayon::prelude::*;
 use itertools::izip;
 
@@ -34,8 +35,11 @@ pub struct Claim<F: Field> {
 /// `selected`. The need to expand the equality indicator for each selector still results in some
 /// blowup.
 pub struct SelectorMlecheckProver<'alloc, P: PackedField, A: Allocator> {
+	compute: &'alloc FastCompute<P, A>,
 	last_coeffs_or_sums: RoundState<Vec<RoundCoeffs<P::Scalar>>, Vec<P::Scalar>>,
-	selected: FieldVec<P, A>,
+	/// Always `Some` between calls; briefly emptied during `fold` so the owned buffer can move
+	/// into `Compute::fold_highest_var` without copying.
+	selected: Option<FieldVec<P, A>>,
 	eq_trackers: Vec<ChunkedEqTracker<P>>,
 	weights: Vec<P::Scalar>,
 	switchover: BinarySwitchover<'alloc, P, A>,
@@ -88,12 +92,19 @@ impl<'alloc, F: BinaryField, P: PackedField<Scalar = F>, A: Allocator>
 		let last_coeffs_or_sums = RoundState::Claim(sums);
 
 		Self {
+			compute,
 			last_coeffs_or_sums,
-			selected,
+			selected: Some(selected),
 			eq_trackers,
 			weights,
 			switchover,
 		}
+	}
+
+	const fn selected(&self) -> &FieldVec<P, A> {
+		self.selected
+			.as_ref()
+			.expect("selected is always present between calls")
 	}
 }
 
@@ -104,7 +115,7 @@ where
 	A: Allocator,
 {
 	fn n_vars(&self) -> usize {
-		self.selected.log_len()
+		self.selected().log_len()
 	}
 
 	fn execute(&mut self) -> Vec<RoundCoeffs<F>> {
@@ -130,7 +141,7 @@ where
 
 		// The fold below reads both halves concurrently from many rayon tasks.
 		// Borrowed halves cross that boundary for any backing store the buffer is built on.
-		let (selected_0, selected_1) = self.selected.split_half();
+		let (selected_0, selected_1) = self.selected().split_half();
 		let selectors = self.switchover.selectors();
 		let is_binary = selectors.is_binary();
 
@@ -276,7 +287,16 @@ where
 			.for_each(|eq_tracker| eq_tracker.fold(challenge));
 
 		self.switchover.fold(challenge);
-		fold_highest_var_inplace(&mut self.selected, challenge);
+		let selected = self
+			.selected
+			.take()
+			.expect("selected is always present between calls");
+		self.selected = Some(
+			self.compute.exec(
+				self.compute
+					.fold_highest_var(Column::Owned(selected), challenge),
+			),
+		);
 
 		self.last_coeffs_or_sums = RoundState::Claim(sums);
 	}
@@ -285,7 +305,11 @@ where
 		assert_eq!(self.n_vars(), 0, "finish called out of order; sumcheck rounds remain");
 
 		let mut multilinear_evals = self.switchover.finish();
-		multilinear_evals.push(self.selected.get(0));
+		multilinear_evals.push(
+			self.selected
+				.expect("selected is always present between calls")
+				.get(0),
+		);
 		multilinear_evals
 	}
 }
