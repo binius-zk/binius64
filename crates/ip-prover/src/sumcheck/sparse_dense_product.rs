@@ -2,8 +2,12 @@
 
 //! Sumcheck prover for the product of a sparse and a dense multilinear.
 
-use binius_alloc::BufferData;
-use binius_field::{Field, PackedField};
+use std::iter;
+
+use binius_alloc::{Allocator, GlobalAllocator};
+use binius_compute::{Column, Compute};
+use binius_compute_fast::FastCompute;
+use binius_field::{BinaryField, PackedField};
 use binius_ip::sumcheck::RoundCoeffs;
 use binius_utils::rayon::{
 	prelude::*,
@@ -64,7 +68,8 @@ pub type SparseEntry<F> = (usize, F);
 /// Entries thus stay a flat list of the same length for the whole protocol, and collapse to the
 /// evaluation of $A$ at the challenge point only in [`SumcheckProver::finish`], which emits the
 /// sparse multilinear's evaluation before the dense one's.
-pub struct SparseDenseProductSumcheckProver<P: PackedField, Data: BufferData<P> = Vec<P>> {
+pub struct SparseDenseProductSumcheckProver<'a, P: PackedField, A: Allocator = GlobalAllocator> {
+	compute: &'a FastCompute<P, A>,
 	/// The sparse multilinear, folded in place.
 	///
 	/// Indices are always below `1 << self.n_vars()`.
@@ -75,16 +80,17 @@ pub struct SparseDenseProductSumcheckProver<P: PackedField, Data: BufferData<P> 
 	/// So a weight whose table is too large to materialize can drive this prover too.
 	///
 	/// A weight that really is one table is one factor, so nothing is given up by taking this.
-	dense: FactoredMultilinear<P, Data>,
+	dense: FactoredMultilinear<P, A::Vec<P>>,
 	/// This round's sum claim, or the round polynomial awaiting the challenge that reduces it.
 	state: RoundState<RoundCoeffs<P::Scalar>, P::Scalar>,
 }
 
-impl<P: PackedField, Data: BufferData<P>> SparseDenseProductSumcheckProver<P, Data> {
+impl<'a, P: PackedField, A: Allocator> SparseDenseProductSumcheckProver<'a, P, A> {
 	/// Creates a prover for the claim that the sparse-dense product sums to `sum`.
 	///
 	/// # Arguments
 	///
+	/// * `compute` - compute backend used to fold the dense factors
 	/// * `sparse` - the entries of the sparse multilinear, in any order, indices repeatable
 	/// * `dense` - the dense multilinear, whose length fixes the number of variables
 	/// * `sum` - the claimed sum of the product over the hypercube
@@ -93,8 +99,9 @@ impl<P: PackedField, Data: BufferData<P>> SparseDenseProductSumcheckProver<P, Da
 	///
 	/// Panics if any entry index is out of range for `dense`.
 	pub fn new(
+		compute: &'a FastCompute<P, A>,
 		sparse: Vec<SparseEntry<P::Scalar>>,
-		dense: FactoredMultilinear<P, Data>,
+		dense: FactoredMultilinear<P, A::Vec<P>>,
 		sum: P::Scalar,
 	) -> Self {
 		assert!(
@@ -103,6 +110,7 @@ impl<P: PackedField, Data: BufferData<P>> SparseDenseProductSumcheckProver<P, Da
 		);
 
 		Self {
+			compute,
 			sparse,
 			dense,
 			state: RoundState::Claim(sum),
@@ -121,8 +129,10 @@ impl<P: PackedField, Data: BufferData<P>> SparseDenseProductSumcheckProver<P, Da
 	}
 }
 
-impl<F: Field, P: PackedField<Scalar = F>, Data: BufferData<P> + Sync> SumcheckProver<F>
-	for SparseDenseProductSumcheckProver<P, Data>
+impl<F: BinaryField, P: PackedField<Scalar = F>, A: Allocator> SumcheckProver<F>
+	for SparseDenseProductSumcheckProver<'_, P, A>
+where
+	A::Vec<P>: Sync,
 {
 	fn n_vars(&self) -> usize {
 		self.dense.n_vars()
@@ -181,7 +191,7 @@ impl<F: Field, P: PackedField<Scalar = F>, Data: BufferData<P> + Sync> SumcheckP
 				}
 			});
 
-		self.dense.fold_highest_var(challenge);
+		self.dense.fold_highest_var(self.compute, challenge);
 		self.state = RoundState::Claim(claim);
 	}
 
@@ -212,7 +222,9 @@ impl<F: Field, P: PackedField<Scalar = F>, Data: BufferData<P> + Sync> SumcheckP
 ///
 /// Everything else follows the single-column prover in this module.
 /// A test pins the two together at one column.
-pub struct SparseMultiDenseProductSumcheckProver<P: PackedField, Data: BufferData<P> = Vec<P>> {
+pub struct SparseMultiDenseProductSumcheckProver<'a, P: PackedField, A: Allocator = GlobalAllocator>
+{
+	compute: &'a FastCompute<P, A>,
 	/// The shared sparse multilinear, folded in place, once per round.
 	///
 	/// Indices are always below `1 << self.n_vars()`.
@@ -220,17 +232,18 @@ pub struct SparseMultiDenseProductSumcheckProver<P: PackedField, Data: BufferDat
 
 	/// The dense multilinears, folded in place.
 	/// Their lengths track the free variables.
-	dense: Vec<FactoredMultilinear<P, Data>>,
+	dense: Vec<FactoredMultilinear<P, A::Vec<P>>>,
 
 	/// Each column's sum claim, or its round polynomial awaiting the challenge that reduces it.
 	state: Vec<RoundState<RoundCoeffs<P::Scalar>, P::Scalar>>,
 }
 
-impl<P: PackedField, Data: BufferData<P> + Sync> SparseMultiDenseProductSumcheckProver<P, Data> {
+impl<'a, P: PackedField, A: Allocator> SparseMultiDenseProductSumcheckProver<'a, P, A> {
 	/// Creates a prover for the claim that each sparse-dense product sums to its stated value.
 	///
 	/// # Arguments
 	///
+	/// * `compute` - compute backend used to fold the dense factors
 	/// * `sparse` - entries of the shared sparse multilinear, in any order, indices repeatable.
 	/// * `dense` - one dense multilinear per claim, all over the same variables.
 	/// * `sums` - the claimed sum of each product over the hypercube.
@@ -241,8 +254,9 @@ impl<P: PackedField, Data: BufferData<P> + Sync> SparseMultiDenseProductSumcheck
 	///
 	/// Panics if there is not one sum per column, or if any entry index is out of range.
 	pub fn new(
+		compute: &'a FastCompute<P, A>,
 		sparse: Vec<SparseEntry<P::Scalar>>,
-		dense: Vec<FactoredMultilinear<P, Data>>,
+		dense: Vec<FactoredMultilinear<P, A::Vec<P>>>,
 		sums: &[P::Scalar],
 	) -> Self {
 		let n_vars = dense
@@ -260,6 +274,7 @@ impl<P: PackedField, Data: BufferData<P> + Sync> SparseMultiDenseProductSumcheck
 		);
 
 		Self {
+			compute,
 			sparse,
 			dense,
 			state: sums.iter().map(|&sum| RoundState::Claim(sum)).collect(),
@@ -272,14 +287,16 @@ impl<P: PackedField, Data: BufferData<P> + Sync> SparseMultiDenseProductSumcheck
 	///
 	/// Panics if no variables are left to bind.
 	fn half(&self) -> usize {
-		let n_vars = self.n_vars();
+		let n_vars = self.dense.first().map_or(0, FactoredMultilinear::n_vars);
 		assert!(n_vars > 0, "no variables remain to bind");
 		1 << (n_vars - 1)
 	}
 }
 
-impl<F: Field, P: PackedField<Scalar = F>, Data: BufferData<P> + Sync> SumcheckProver<F>
-	for SparseMultiDenseProductSumcheckProver<P, Data>
+impl<F: BinaryField, P: PackedField<Scalar = F>, A: Allocator> SumcheckProver<F>
+	for SparseMultiDenseProductSumcheckProver<'_, P, A>
+where
+	A::Vec<P>: Sync,
 {
 	fn n_vars(&self) -> usize {
 		self.dense.first().map_or(0, FactoredMultilinear::n_vars)
@@ -354,8 +371,18 @@ impl<F: Field, P: PackedField<Scalar = F>, Data: BufferData<P> + Sync> SumcheckP
 				}
 			});
 
-		for dense in &mut self.dense {
-			dense.fold_highest_var(challenge);
+		let futures = self
+			.dense
+			.iter_mut()
+			.map(|dense| {
+				let factor = dense.pop_top_factor();
+				self.compute
+					.fold_highest_var(Column::Owned(factor), challenge)
+			})
+			.collect();
+		let folded = self.compute.exec(self.compute.join_all(futures));
+		for (dense, factor) in iter::zip(&mut self.dense, folded) {
+			dense.push_top_factor(factor);
 		}
 	}
 
@@ -375,9 +402,9 @@ impl<F: Field, P: PackedField<Scalar = F>, Data: BufferData<P> + Sync> SumcheckP
 
 #[cfg(test)]
 mod tests {
-	use binius_alloc::GlobalAllocator;
+	use binius_alloc::BufferPool;
 	use binius_field::{
-		Random,
+		Field, Random,
 		arch::{OptimalB128, OptimalPackedB128},
 	};
 	use binius_ip::sumcheck::verify;
@@ -417,8 +444,9 @@ mod tests {
 			.sum::<F>();
 
 		// One factor over every variable is exactly the table it holds.
+		let compute = FastCompute::<P>::new();
 		let weight = FactoredMultilinear::new([dense.clone()]);
-		let prover = SparseDenseProductSumcheckProver::new(sparse, weight, sum);
+		let prover = SparseDenseProductSumcheckProver::new(&compute, sparse, weight, sum);
 
 		let mut prover_transcript = ProverTranscript::new(StdChallenger::default());
 		let output = prove_single(prover, &mut prover_transcript);
@@ -483,15 +511,18 @@ mod tests {
 		assert_ne!(sum, F::ZERO);
 
 		// Prove the same claim twice, once over each storage form.
+		let compute = FastCompute::<P>::new();
 		let transcripts = [
 			{
-				let prover = SparseDenseProductSumcheckProver::new(sparse.clone(), factored, sum);
+				let prover =
+					SparseDenseProductSumcheckProver::new(&compute, sparse.clone(), factored, sum);
 				let mut transcript = ProverTranscript::new(StdChallenger::default());
 				let output = prove_single(prover, &mut transcript);
 				(output.multilinear_evals, transcript.finalize())
 			},
 			{
 				let prover = SparseDenseProductSumcheckProver::new(
+					&compute,
 					sparse.clone(),
 					FactoredMultilinear::new([table.clone()]),
 					sum,
@@ -539,14 +570,21 @@ mod tests {
 			.sum::<F>();
 		assert_ne!(sum, F::ZERO, "a vacuous claim would prove nothing");
 
+		let compute = FastCompute::<P>::new();
 		let single = {
-			let prover = SparseDenseProductSumcheckProver::new(sparse.clone(), weight.clone(), sum);
+			let prover = SparseDenseProductSumcheckProver::new(
+				&compute,
+				sparse.clone(),
+				weight.clone(),
+				sum,
+			);
 			let mut transcript = ProverTranscript::new(StdChallenger::default());
 			let output = batch_prove(vec![prover], &mut transcript);
 			(output.multilinear_evals[0].clone(), transcript.finalize())
 		};
 		let multi = {
 			let prover = SparseMultiDenseProductSumcheckProver::new(
+				&compute,
 				sparse,
 				vec![weight],
 				std::slice::from_ref(&sum),
@@ -592,7 +630,8 @@ mod tests {
 			})
 			.collect::<Vec<_>>();
 
-		let prover = SparseMultiDenseProductSumcheckProver::new(sparse, weights, &sums);
+		let compute = FastCompute::<P>::new();
+		let prover = SparseMultiDenseProductSumcheckProver::new(&compute, sparse, weights, &sums);
 		let mut transcript = ProverTranscript::new(StdChallenger::default());
 		let output = batch_prove(vec![prover], &mut transcript);
 
@@ -620,7 +659,9 @@ mod tests {
 		// Proving the same claim over both storages, then comparing transcripts byte for byte.
 		// That asserts identical round polynomials in every round, not a matching final value.
 		let mut rng = StdRng::seed_from_u64(29);
-		let alloc = GlobalAllocator;
+		let pool = BufferPool::new();
+		let heap_compute = FastCompute::<P>::new();
+		let arena_compute = FastCompute::<P, _>::with_allocator(&pool);
 
 		let n_vars = 5;
 		let scalars = (0..1usize << n_vars)
@@ -636,18 +677,22 @@ mod tests {
 		// A vacuous claim would prove nothing about either storage.
 		assert_ne!(sum, F::ZERO);
 
-		let prove_over = |weight| {
-			let prover = SparseDenseProductSumcheckProver::new(sparse.clone(), weight, sum);
+		let from_heap = {
+			let prover = SparseDenseProductSumcheckProver::new(
+				&heap_compute,
+				sparse.clone(),
+				heap.clone(),
+				sum,
+			);
 			let mut transcript = ProverTranscript::new(StdChallenger::default());
 			let output = prove_single(prover, &mut transcript);
 			(output.multilinear_evals, transcript.finalize())
 		};
-
-		let from_heap = prove_over(heap);
 		let from_arena = {
 			let weight =
-				FactoredMultilinear::new([FieldBuffer::<P>::from_values_in(&alloc, &scalars)]);
-			let prover = SparseDenseProductSumcheckProver::new(sparse, weight, sum);
+				FactoredMultilinear::new([FieldBuffer::<P, _>::from_values_in(&&pool, &scalars)]);
+			let prover =
+				SparseDenseProductSumcheckProver::new(&arena_compute, sparse.clone(), weight, sum);
 			let mut transcript = ProverTranscript::new(StdChallenger::default());
 			let output = prove_single(prover, &mut transcript);
 			(output.multilinear_evals, transcript.finalize())
@@ -655,6 +700,43 @@ mod tests {
 
 		assert_eq!(from_heap.1, from_arena.1, "both storages must prove the same rounds");
 		assert_eq!(from_heap.0, from_arena.0, "and reduce to the same evaluations");
+
+		// Multi-column prover (`join_all` fold path) over both storages.
+		let scalars_2 = (0..1usize << n_vars)
+			.map(|_| F::random(&mut rng))
+			.collect::<Vec<_>>();
+		let heap_2 = FactoredMultilinear::<P>::new([FieldBuffer::<P>::from_values(&scalars_2)]);
+		let sum_2 = sparse
+			.iter()
+			.map(|&(index, value)| value * heap_2.get(index))
+			.sum::<F>();
+		let sums = [sum, sum_2];
+
+		let multi_heap = {
+			let prover = SparseMultiDenseProductSumcheckProver::new(
+				&heap_compute,
+				sparse.clone(),
+				vec![heap, heap_2],
+				&sums,
+			);
+			let mut transcript = ProverTranscript::new(StdChallenger::default());
+			let output = batch_prove(vec![prover], &mut transcript);
+			(output.multilinear_evals[0].clone(), transcript.finalize())
+		};
+		let multi_arena = {
+			let weights = [&scalars, &scalars_2]
+				.into_iter()
+				.map(|s| FactoredMultilinear::new([FieldBuffer::<P, _>::from_values_in(&&pool, s)]))
+				.collect();
+			let prover =
+				SparseMultiDenseProductSumcheckProver::new(&arena_compute, sparse, weights, &sums);
+			let mut transcript = ProverTranscript::new(StdChallenger::default());
+			let output = batch_prove(vec![prover], &mut transcript);
+			(output.multilinear_evals[0].clone(), transcript.finalize())
+		};
+
+		assert_eq!(multi_heap.1, multi_arena.1, "multi-column storages must prove the same rounds");
+		assert_eq!(multi_heap.0, multi_arena.0, "and reduce to the same evaluations");
 	}
 
 	/// Draws `n_entries` entries at uniformly random indices, so repeats arise on their own.
