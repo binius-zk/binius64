@@ -8,16 +8,18 @@
 use std::iter;
 
 use binius_alloc::Allocator;
+use binius_compute::{Column, Compute};
+use binius_compute_fast::FastCompute;
 use binius_core::{ShiftVariant, word::Word};
-use binius_field::{BinaryField, Field, PackedField};
+use binius_field::{BinaryField, PackedField};
 use binius_ip::sumcheck::RoundCoeffs;
 use binius_ip_prover::sumcheck::round_evals::RoundEvals;
-use binius_math::{FieldVec, multilinear::fold::fold_highest_var_inplace};
+use binius_math::FieldVec;
 use binius_verifier::protocols::shift::{LOG_SHIFT_COUNT, SHIFT_COUNT};
 
 use super::{
 	monster::{shift_operator_row, shift_operator_table},
-	phase_1::SparseShiftRows,
+	phase_1::{SparseShiftRows, row_len},
 };
 
 /// The `(variant, amount)` pair a shift index names.
@@ -64,36 +66,54 @@ pub fn decode_shift(index: usize) -> (ShiftVariant, usize) {
 /// - **Cost.** The push-through is a *shift* only while the inner pair is still a cube index. Under
 ///   the opposite order the outer indicator would arrive folded to a dense `2^6 x 2^6` matrix, and
 ///   each live shift quadruple would cost a matrix-vector product in place of a shift.
-pub struct OuterShiftStage<F: Field, A: Allocator> {
+pub struct OuterShiftStage<'alloc, P: PackedField, A: Allocator> {
+	compute: &'alloc FastCompute<P, A>,
 	/// `eta`, the oblong weights pushed through one shift, folded over the outer variables bound
 	/// so far.
 	///
 	/// The axes run, from the low index positions up: the intermediate bit index, then the outer
 	/// shift amount, then the outer shift variant. So binding the highest variable takes the outer
 	/// variant before the outer amount, which is the order the reduction's rounds run in.
-	eta: FieldVec<F, A>,
+	///
+	/// Always `Some` between calls; briefly emptied during `fold` so the owned buffer can move
+	/// into `Compute::fold_highest_var` without copying.
+	eta: Option<FieldVec<P, A>>,
 }
 
-impl<F: BinaryField, A: Allocator> OuterShiftStage<F, A> {
+impl<'alloc, F: BinaryField, P: PackedField<Scalar = F>, A: Allocator>
+	OuterShiftStage<'alloc, P, A>
+{
 	/// Pushes the oblong weights through every shift, ready for the first round.
 	///
 	/// # Panics
 	///
 	/// Panics unless the weights hold one entry per bit position of a word.
-	pub fn new(alloc: &A, oblong_weights: &[F]) -> Self {
+	pub fn new(compute: &'alloc FastCompute<P, A>, oblong_weights: &[F]) -> Self {
 		Self {
-			eta: shift_operator_table::<F, F, A>(alloc, oblong_weights),
+			compute,
+			eta: Some(shift_operator_table::<F, P, A>(compute.alloc_ref(), oblong_weights)),
 		}
+	}
+
+	const fn eta(&self) -> &FieldVec<P, A> {
+		self.eta
+			.as_ref()
+			.expect("eta is always present between calls")
 	}
 
 	/// The number of outer-index variables the stage has yet to bind.
 	pub const fn n_vars_remaining(&self) -> usize {
-		self.eta.log_len() - Word::LOG_BITS
+		self.eta().log_len() - Word::LOG_BITS
 	}
 
-	/// The folded table at one outer index: `eta(., outer)` over the intermediate bit index.
-	fn stride(&self, outer: usize) -> &[F] {
-		&self.eta.as_ref()[outer * Word::BITS..][..Word::BITS]
+	/// Unpacks the folded table at one outer index: `eta(., outer)` over the intermediate bit
+	/// index.
+	fn load_stride(&self, outer: usize, dst: &mut [F; Word::BITS]) {
+		let packed_row_len = row_len::<P>();
+		let packed = &self.eta().as_ref()[outer * packed_row_len..][..packed_row_len];
+		for (slot, value) in iter::zip(dst.iter_mut(), P::iter_slice(packed)) {
+			*slot = value;
+		}
 	}
 
 	/// The weights the inner rounds run against: `eta` at the bound outer point.
@@ -105,9 +125,12 @@ impl<F: BinaryField, A: Allocator> OuterShiftStage<F, A> {
 	/// ## Preconditions
 	///
 	/// * `self.n_vars_remaining() == 0`
-	pub fn psi(&self) -> &[F] {
+	pub fn psi(&self) -> Vec<F> {
 		assert_eq!(self.n_vars_remaining(), 0, "precondition: every outer variable is bound");
-		self.eta.as_ref()
+		self.compute.exec(
+			self.compute
+				.to_host(Column::Borrowed(self.compute.as_slice(self.eta()))),
+		)
 	}
 
 	/// Binds the highest outer variable to a challenge.
@@ -117,7 +140,14 @@ impl<F: BinaryField, A: Allocator> OuterShiftStage<F, A> {
 	/// * `self.n_vars_remaining() >= 1`
 	pub fn fold(&mut self, challenge: F) {
 		assert!(self.n_vars_remaining() > 0, "precondition: an outer variable remains to bind");
-		fold_highest_var_inplace(&mut self.eta, challenge);
+		let eta = self
+			.eta
+			.take()
+			.expect("eta is always present between calls");
+		self.eta = Some(
+			self.compute
+				.exec(self.compute.fold_highest_var(Column::Owned(eta), challenge)),
+		);
 	}
 
 	/// Computes one round message: the degree-2 round polynomial binding the next outer variable.
@@ -140,11 +170,7 @@ impl<F: BinaryField, A: Allocator> OuterShiftStage<F, A> {
 	///
 	/// * `g`'s row index is a shift quadruple, the outer slot above the inner one
 	/// * `g` and this stage have the same number of outer variables left to bind
-	pub fn round_coeffs<P: PackedField<Scalar = F>>(
-		&self,
-		g: &SparseShiftRows<P>,
-		claim: F,
-	) -> RoundCoeffs<F> {
+	pub fn round_coeffs(&self, g: &SparseShiftRows<P>, claim: F) -> RoundCoeffs<F> {
 		assert_eq!(
 			g.log_rows(),
 			self.n_vars_remaining() + LOG_SHIFT_COUNT,
@@ -160,6 +186,8 @@ impl<F: BinaryField, A: Allocator> OuterShiftStage<F, A> {
 		// every cell, so nothing carries over between rows and neither needs an allocation.
 		let mut own = [F::ZERO; Word::BITS];
 		let mut facing = [F::ZERO; Word::BITS];
+		let mut own_stride = [F::ZERO; Word::BITS];
+		let mut facing_stride = [F::ZERO; Word::BITS];
 
 		let (mut y_1, mut y_inf) = (F::ZERO, F::ZERO);
 		for (index, row) in g.rows() {
@@ -167,8 +195,10 @@ impl<F: BinaryField, A: Allocator> OuterShiftStage<F, A> {
 			// bound, so one slice of the operator serves both.
 			let (variant, amount) = decode_shift(index % SHIFT_COUNT);
 			let outer = index >> LOG_SHIFT_COUNT;
-			shift_operator_row(variant, amount, &mut own, self.stride(outer));
-			shift_operator_row(variant, amount, &mut facing, self.stride(outer ^ facing_half));
+			self.load_stride(outer, &mut own_stride);
+			self.load_stride(outer ^ facing_half, &mut facing_stride);
+			shift_operator_row(variant, amount, &mut own, &own_stride);
+			shift_operator_row(variant, amount, &mut facing, &facing_stride);
 
 			// The infinity evaluation reads H(0) + H(1), the same sum from either half, so the
 			// row's own half only decides the evaluation at 1.
@@ -189,9 +219,8 @@ impl<F: BinaryField, A: Allocator> OuterShiftStage<F, A> {
 
 #[cfg(test)]
 mod tests {
-	use binius_alloc::GlobalAllocator;
 	use binius_core::constraint_system::Shift;
-	use binius_field::{Ghash128b, Random};
+	use binius_field::{Field, Ghash128b, PackedGhash2x128b, Random};
 	use binius_math::test_utils::random_scalars;
 	use rand::{SeedableRng, rngs::StdRng};
 
@@ -323,13 +352,7 @@ mod tests {
 		(d, quadruples)
 	}
 
-	/// The stage's round messages are the ones a prover folding `h` itself would send.
-	///
-	/// This is the property the whole construction rests on: deriving each row from a folded `eta`
-	/// gives the same round polynomial as folding the fully formed `h`, round after round, because
-	/// the shift operator is linear in its weights.
-	#[test]
-	fn round_messages_match_a_directly_folded_reference() {
+	fn check_round_messages_match_reference<P: PackedField<Scalar = F>>() {
 		let mut rng = StdRng::seed_from_u64(1);
 		let (d, quadruples) = fixture();
 
@@ -342,7 +365,10 @@ mod tests {
 			for outer in outers {
 				let row = random_scalars::<F>(&mut rng, Word::BITS);
 				indices.push((outer.index() << LOG_SHIFT_COUNT | inner.index()) as u32);
-				values.extend_from_slice(&row);
+				values.extend(
+					row.chunks_exact(P::WIDTH)
+						.map(|chunk| P::from_scalars(chunk.iter().copied())),
+				);
 				// Rows at a repeated index add up, which the reference has to mirror.
 				for (slot, value) in iter::zip(&mut rows[outer.index()], row) {
 					*slot += value;
@@ -351,7 +377,7 @@ mod tests {
 			reference_g.push(rows);
 		}
 		let log_rows = 2 * LOG_SHIFT_COUNT;
-		let mut g = SparseShiftRows::<F>::new(indices, values, log_rows);
+		let mut g = SparseShiftRows::<P>::new(indices, values, log_rows);
 
 		let mut reference = Reference {
 			g: reference_g,
@@ -361,7 +387,8 @@ mod tests {
 				.collect(),
 		};
 
-		let mut stage = OuterShiftStage::new(&GlobalAllocator, &d);
+		let compute = FastCompute::<P>::new();
+		let mut stage = OuterShiftStage::new(&compute, &d);
 		assert_eq!(stage.n_vars_remaining(), LOG_SHIFT_COUNT);
 
 		// A non-degenerate fixture, or matching round messages would prove nothing.
@@ -386,7 +413,18 @@ mod tests {
 			.iter()
 			.position(|(inner, _)| *inner == Shift::IDENTITY)
 			.expect("the fixture carries an identity inner slot");
-		assert_eq!(stage.psi(), reference.h[identity_slot][0].as_slice());
+		assert_eq!(stage.psi(), reference.h[identity_slot][0]);
+	}
+
+	/// The stage's round messages are the ones a prover folding `h` itself would send.
+	///
+	/// This is the property the whole construction rests on: deriving each row from a folded `eta`
+	/// gives the same round polynomial as folding the fully formed `h`, round after round, because
+	/// the shift operator is linear in its weights.
+	#[test]
+	fn round_messages_match_a_directly_folded_reference() {
+		check_round_messages_match_reference::<F>();
+		check_round_messages_match_reference::<PackedGhash2x128b>();
 	}
 
 	/// The stage never reads a table indexed by anything but the intermediate bit and the outer
@@ -394,14 +432,15 @@ mod tests {
 	#[test]
 	fn the_folded_table_stays_the_size_of_one_shift_slot() {
 		let (d, _) = fixture();
-		let mut stage = OuterShiftStage::<F, _>::new(&GlobalAllocator, &d);
+		let compute = FastCompute::<F>::new();
+		let mut stage = OuterShiftStage::new(&compute, &d);
 
 		let mut expected = Word::LOG_BITS + LOG_SHIFT_COUNT;
-		assert_eq!(stage.eta.log_len(), expected);
+		assert_eq!(stage.eta().log_len(), expected);
 		for _ in 0..LOG_SHIFT_COUNT {
 			stage.fold(F::ONE);
 			expected -= 1;
-			assert_eq!(stage.eta.log_len(), expected);
+			assert_eq!(stage.eta().log_len(), expected);
 		}
 		assert_eq!(stage.psi().len(), Word::BITS);
 	}

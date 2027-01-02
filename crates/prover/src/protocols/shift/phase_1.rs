@@ -4,6 +4,7 @@
 use std::{iter, ops::Deref};
 
 use binius_alloc::Allocator;
+use binius_compute::{Column, Compute};
 use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{BinaryField, Field, PackedField, WideMul};
@@ -16,7 +17,7 @@ use binius_ip_prover::{
 		round_evaluator::SharedSumcheckProver,
 	},
 };
-use binius_math::{FieldBuffer, FieldVec, multilinear::fold::fold_highest_var_inplace};
+use binius_math::{FieldBuffer, FieldVec};
 use binius_verifier::protocols::shift::LOG_SHIFT_COUNT;
 use tracing::instrument;
 
@@ -377,7 +378,7 @@ impl<P: PackedField> SparseShiftRows<P> {
 		//
 		// Each round asks the outer-slot driver for the round polynomial, sends it, samples
 		// the challenge, then folds both the driver and the row list by that challenge.
-		let mut outer = OuterShiftStage::new(alloc, oblong_weights);
+		let mut outer = OuterShiftStage::new(compute, oblong_weights);
 		let mut claim = sum;
 		let mut outer_point = Vec::with_capacity(LOG_SHIFT_COUNT);
 		for _ in 0..LOG_SHIFT_COUNT {
@@ -390,7 +391,7 @@ impl<P: PackedField> SparseShiftRows<P> {
 			outer_point.push(challenge);
 		}
 		// The weights the outer rounds leave behind: what the next phase runs against.
-		let psi = outer.psi().to_vec();
+		let psi = outer.psi();
 
 		// Phase 1b: bind the inner shift slot and the bit position.
 		//
@@ -403,7 +404,7 @@ impl<P: PackedField> SparseShiftRows<P> {
 		let ProveSingleOutput {
 			multilinear_evals,
 			mut challenges,
-		} = prove_single(Phase1SumcheckProver::new(g, h, claim, alloc), channel);
+		} = prove_single(Phase1SumcheckProver::new(g, h, claim, compute), channel);
 
 		// The rounds bind coordinates from the most significant one down.
 		// Reversing recovers the evaluation point in increasing order of significance: the bit
@@ -453,7 +454,7 @@ impl<P: PackedField> SparseShiftRows<P> {
 /// stored row contributes independently, walking whole packed rows rather than individual
 /// scalar points.
 pub struct Phase1SumcheckProver<'alloc, A: Allocator, P: PackedField> {
-	alloc: &'alloc A,
+	compute: &'alloc FastCompute<P, A>,
 	/// The stage the protocol is in.
 	///
 	/// Always holds a value between calls, only briefly emptied while the row-stage buffers
@@ -479,7 +480,7 @@ enum Stage<'alloc, A: Allocator, P: PackedField> {
 	Bits(SharedSumcheckProver<'alloc, A, P, BivariateProductEvaluator>),
 }
 
-impl<'alloc, A: Allocator, F: Field, P: PackedField<Scalar = F>>
+impl<'alloc, A: Allocator, F: BinaryField, P: PackedField<Scalar = F>>
 	Phase1SumcheckProver<'alloc, A, P>
 {
 	/// Creates a prover for the claim that the two multilinears' product sums to the given
@@ -492,12 +493,17 @@ impl<'alloc, A: Allocator, F: Field, P: PackedField<Scalar = F>>
 	/// # Panics
 	///
 	/// Panics unless both multilinears span exactly one shift slot and the bit position.
-	pub fn new(g: SparseShiftRows<P>, h: FieldVec<P, A>, sum: F, alloc: &'alloc A) -> Self {
+	pub fn new(
+		g: SparseShiftRows<P>,
+		h: FieldVec<P, A>,
+		sum: F,
+		compute: &'alloc FastCompute<P, A>,
+	) -> Self {
 		assert_eq!(h.log_len(), SHIFT_OPERATOR_LOG_LEN, "h spans one shift slot");
 		assert_eq!(g.log_rows(), LOG_SHIFT_COUNT, "g's rows span one shift slot");
 
 		Self {
-			alloc,
+			compute,
 			stage: Some(Stage::Rows {
 				g,
 				h,
@@ -508,7 +514,7 @@ impl<'alloc, A: Allocator, F: Field, P: PackedField<Scalar = F>>
 	}
 }
 
-impl<A: Allocator, F: Field, P: PackedField<Scalar = F>> SumcheckProver<F>
+impl<A: Allocator, F: BinaryField, P: PackedField<Scalar = F>> SumcheckProver<F>
 	for Phase1SumcheckProver<'_, A, P>
 {
 	fn n_vars(&self) -> usize {
@@ -544,10 +550,7 @@ impl<A: Allocator, F: Field, P: PackedField<Scalar = F>> SumcheckProver<F>
 		let stage = self.stage.take().expect("the stage is set between calls");
 		self.stage = Some(match stage {
 			Stage::Rows {
-				mut g,
-				mut h,
-				coeffs,
-				..
+				mut g, h, coeffs, ..
 			} => {
 				let claim = coeffs
 					.expect("execute is called before fold")
@@ -556,7 +559,9 @@ impl<A: Allocator, F: Field, P: PackedField<Scalar = F>> SumcheckProver<F>
 				// The sparse rows move into their half's slot of the shrunken row space.
 				// The dense weight table folds its highest variable the ordinary way.
 				g.fold(challenge);
-				fold_highest_var_inplace(&mut h, challenge);
+				let h = self
+					.compute
+					.exec(self.compute.fold_highest_var(Column::Owned(h), challenge));
 
 				if g.log_rows() > 0 {
 					// The row index still has unbound variables: stay in the row stage.
@@ -570,9 +575,10 @@ impl<A: Allocator, F: Field, P: PackedField<Scalar = F>> SumcheckProver<F>
 					// The row index is bound.
 					// What is left of each multilinear is one dense row over the bit
 					// position, which the shared prover handles from here.
+					let alloc = self.compute.alloc_ref();
 					Stage::Bits(bivariate_product_prover(
-						self.alloc,
-						[g.into_bit_multilinear(self.alloc), h],
+						alloc,
+						[g.into_bit_multilinear(alloc), h],
 						claim,
 					))
 				}
@@ -846,12 +852,13 @@ mod tests {
 		// The true sum, so the test exercises a sumcheck a verifier would accept.
 		let sum = inner_product_buffers(&g.scatter(&GlobalAllocator), &h);
 
+		let compute = FastCompute::<P>::new();
 		let mut sparse_transcript = ProverTranscript::<StdChallenger>::default();
 		let ProveSingleOutput {
 			multilinear_evals,
 			challenges: mut sparse_challenges,
 		} = prove_single(
-			Phase1SumcheckProver::new(g.clone(), h.clone(), sum, &GlobalAllocator),
+			Phase1SumcheckProver::new(g.clone(), h.clone(), sum, &compute),
 			&mut sparse_transcript,
 		);
 		sparse_challenges.reverse();
