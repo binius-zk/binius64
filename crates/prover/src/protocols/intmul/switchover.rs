@@ -5,7 +5,7 @@
 use std::array;
 
 use binius_alloc::{Allocator, VecLike};
-use binius_compute::Compute;
+use binius_compute::{Column, Compute};
 use binius_compute_fast::FastCompute;
 use binius_core::word::Word;
 use binius_field::{
@@ -16,9 +16,8 @@ use binius_field::{
 	},
 };
 use binius_math::{
-	FieldBuffer, FieldSlice, FieldSliceMut, FieldVec,
-	bit_reverse::reverse_bits,
-	multilinear::{eq::eq_ind_partial_eval_scalars, fold::fold_highest_var_inplace},
+	FieldBuffer, FieldSlice, FieldSliceMut, FieldVec, bit_reverse::reverse_bits,
+	multilinear::eq::eq_ind_partial_eval_scalars,
 };
 use binius_utils::rayon::{
 	prelude::*,
@@ -52,7 +51,9 @@ pub struct BinarySwitchover<'alloc, P: PackedField, A: Allocator> {
 	log_selectors: usize,
 	/// The challenges bound so far.
 	challenges: Vec<P::Scalar>,
-	state: SwitchoverState<A::Vec<Word>, FieldVec<P, A>>,
+	/// Always `Some` between calls; briefly emptied during `fold` so the owned buffer can move
+	/// into `Compute::fold_highest_var` without copying.
+	state: Option<SwitchoverState<A::Vec<Word>, FieldVec<P, A>>>,
 }
 
 /// The selectors before and after the switchover, owned or borrowed.
@@ -103,7 +104,7 @@ where
 			n_vars,
 			log_selectors: Word::LOG_BITS,
 			challenges: Vec::new(),
-			state,
+			state: Some(state),
 		}
 	}
 
@@ -155,13 +156,17 @@ where
 			n_vars,
 			log_selectors: 0,
 			challenges: Vec::new(),
-			state,
+			state: Some(state),
 		}
 	}
 
 	/// Borrows the selectors' current partial evaluations.
 	pub fn selectors(&self) -> Selectors<'_, P> {
-		let state = match &self.state {
+		let state = match self
+			.state
+			.as_ref()
+			.expect("state is always present between calls")
+		{
 			SwitchoverState::Pre { blocks } => SwitchoverState::Pre {
 				blocks: &blocks[..],
 			},
@@ -181,18 +186,28 @@ where
 	/// every word folds against the tensor of the challenges.
 	pub fn fold(&mut self, challenge: F) {
 		self.challenges.push(challenge);
-		match &mut self.state {
-			SwitchoverState::Post(folded) => fold_highest_var_inplace(folded, challenge),
+		let state = self
+			.state
+			.take()
+			.expect("state is always present between calls");
+		self.state = Some(match state {
+			SwitchoverState::Post(folded) => SwitchoverState::Post(
+				self.compute.exec(
+					self.compute
+						.fold_highest_var(Column::Owned(folded), challenge),
+				),
+			),
 			SwitchoverState::Pre { blocks }
 				if self.challenges.len() == self.n_vars.min(Word::LOG_BITS) =>
 			{
 				let weights = padded_tensor(&self.challenges);
-				self.state = SwitchoverState::Post(
-					self.compute.exec(self.compute.fold_words(blocks, &weights)),
-				);
+				SwitchoverState::Post(
+					self.compute
+						.exec(self.compute.fold_words(&blocks, &weights)),
+				)
 			}
-			SwitchoverState::Pre { .. } => {}
-		}
+			pre @ SwitchoverState::Pre { .. } => pre,
+		});
 	}
 
 	/// The selectors' values at the bound point.
@@ -202,7 +217,7 @@ where
 	/// * every variable has been folded
 	pub fn finish(self) -> Vec<F> {
 		assert_eq!(self.challenges.len(), self.n_vars, "every variable has been folded");
-		let SwitchoverState::Post(folded) = self.state else {
+		let Some(SwitchoverState::Post(folded)) = self.state else {
 			unreachable!("the switchover runs by the last fold");
 		};
 		(0..1 << self.log_selectors)
@@ -394,7 +409,7 @@ fn padded_tensor<F: BinaryField>(challenges: &[F]) -> [F; Word::BITS] {
 mod tests {
 	use binius_field::{Field, FieldOps, Maskable};
 	use binius_math::{
-		multilinear::evaluate::evaluate,
+		multilinear::{evaluate::evaluate, fold::fold_highest_var_inplace},
 		test_utils::{B128, Packed128b, random_scalars},
 	};
 	use proptest::prelude::*;
